@@ -15,23 +15,48 @@
 
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct SidebarView: View {
     @ObservedObject var tab: TabViewModel
     @ObservedObject private var bookmarks = BookmarkService.shared
     @StateObject private var rootStore = SidebarRootStore()
+    @ObservedObject private var layout = SidebarLayoutService.shared
+
+    private var visibleSectionIDs: [SidebarSectionID] {
+        layout.order.filter {
+            switch $0 {
+            case .recent: return !bookmarks.recents.isEmpty
+            case .iCloud: return Self.iCloudDriveURL() != nil
+            default: return true
+            }
+        }
+    }
 
     var body: some View {
         List {
-            pinnedSection
-            quickAccessSection
-            iCloudSection
-            thisMacSection
-            recentSection
-            tagsSection
-            trashSection
+            ForEach(visibleSectionIDs) { section in
+                sectionView(section)
+            }
         }
         .listStyle(.sidebar)
+    }
+
+    @ViewBuilder
+    private func sectionView(_ section: SidebarSectionID) -> some View {
+        switch section {
+        case .favorites: pinnedSection
+        case .quickAccess: quickAccessSection
+        case .iCloud: iCloudSection
+        case .locations: thisMacSection
+        case .recent: recentSection
+        case .tags: tagsSection
+        case .trash: trashSection
+        }
+    }
+
+    private func sectionHeader(_ section: SidebarSectionID) -> some View {
+        SidebarSectionHeader(section: section, visibleOrder: visibleSectionIDs, layout: layout)
     }
 
     // MARK: iCloud Drive
@@ -42,7 +67,7 @@ struct SidebarView: View {
     @ViewBuilder
     private var iCloudSection: some View {
         if let iCloudURL = Self.iCloudDriveURL() {
-            Section("iCloud") {
+            Section {
                 SidebarItem(
                     url: iCloudURL,
                     displayName: "iCloud Drive",
@@ -50,7 +75,7 @@ struct SidebarView: View {
                     symbolColor: .accentColor,
                     tab: tab
                 )
-            }
+            } header: { sectionHeader(.iCloud) }
         }
     }
 
@@ -66,7 +91,7 @@ struct SidebarView: View {
 
     @ViewBuilder
     private var pinnedSection: some View {
-        Section("Favorites") {
+        Section {
             if bookmarks.pinned.isEmpty {
                 Text("Drag a folder here to add it")
                     .font(.caption)
@@ -109,7 +134,7 @@ struct SidebarView: View {
                     }
                 }
             }
-        }
+        } header: { sectionHeader(.favorites) }
         // Accept any folder URL dragged here → pin it.
         .dropDestination(for: URL.self) { droppedURLs, _ in
             var pinned = false
@@ -125,7 +150,7 @@ struct SidebarView: View {
 
     @ViewBuilder
     private var quickAccessSection: some View {
-        Section("Quick Access") {
+        Section {
             ForEach(QuickAccess.all, id: \.self) { item in
                 SidebarItem(
                     url: item.url,
@@ -135,18 +160,18 @@ struct SidebarView: View {
                     tab: tab
                 )
             }
-        }
+        } header: { sectionHeader(.quickAccess) }
     }
 
     // MARK: Locations
 
     @ViewBuilder
     private var thisMacSection: some View {
-        Section("Locations") {
+        Section {
             ForEach(rootStore.macRoots) { node in
                 SidebarFolderRow(node: node, tab: tab, depth: 0)
             }
-        }
+        } header: { sectionHeader(.locations) }
     }
 
     // MARK: Tags
@@ -157,7 +182,7 @@ struct SidebarView: View {
     /// per-tag index.
     @ViewBuilder
     private var tagsSection: some View {
-        Section("Tags") {
+        Section {
             ForEach(TagService.standardTags, id: \.name) { tag in
                 Button {
                     tab.searchByTag(tag.name)
@@ -173,7 +198,7 @@ struct SidebarView: View {
                 }
                 .buttonStyle(.plain)
             }
-        }
+        } header: { sectionHeader(.tags) }
     }
 
     // MARK: Recent
@@ -198,12 +223,7 @@ struct SidebarView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(.tertiary)
                     .font(.caption)
-            } header: {
-                HStack {
-                    Text("Recent")
-                    Spacer()
-                }
-            }
+            } header: { sectionHeader(.recent) }
         }
     }
 
@@ -236,7 +256,7 @@ struct SidebarView: View {
                     tab.reload()
                 }
             }
-        }
+        } header: { sectionHeader(.trash) }
     }
 }
 
@@ -548,5 +568,92 @@ private struct QuickAccess: Hashable {
             .init(displayName: "Movies",    symbol: "film",
                   url: home.appendingPathComponent("Movies")),
         ]
+    }
+}
+
+
+/// Only section headers carry this private drag type, keeping layout changes
+/// separate from file drops, pinned-folder ordering and file transfers.
+private struct SidebarSectionHeader: View {
+    static let dragType = UTType(exportedAs: "com.myungsan.fileexplorer.sidebar-section", conformingTo: .data)
+    let section: SidebarSectionID
+    let visibleOrder: [SidebarSectionID]
+    @ObservedObject var layout: SidebarLayoutService
+    @State private var dropAfter: Bool?
+
+    private var index: Int { visibleOrder.firstIndex(of: section) ?? 0 }
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(section.title)
+            Spacer(minLength: 4)
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 10)).foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24)
+        .contentShape(Rectangle())
+        .overlay(alignment: .top) {
+            if dropAfter == false { Rectangle().fill(Color.accentColor).frame(height: 2).allowsHitTesting(false) }
+        }
+        .overlay(alignment: .bottom) {
+            if dropAfter == true { Rectangle().fill(Color.accentColor).frame(height: 2).allowsHitTesting(false) }
+        }
+        .onDrag {
+            NSItemProvider(item: Data(section.rawValue.utf8) as NSData, typeIdentifier: Self.dragType.identifier)
+        } preview: {
+            Label(section.title, systemImage: "line.3.horizontal").padding(8)
+        }
+        .onDrop(of: [Self.dragType], delegate: SidebarSectionDropDelegate(
+            target: section, layout: layout, dropAfter: $dropAfter))
+        .contextMenu {
+            Button("위로 이동") { moveUp() }.disabled(index == 0)
+            Button("아래로 이동") { moveDown() }.disabled(index >= visibleOrder.count - 1)
+            Button("맨 위로 이동") {
+                if let first = visibleOrder.first { layout.move(section, relativeTo: first, after: false) }
+            }.disabled(index == 0)
+            Divider()
+            Button("기본 순서로 복원") { layout.reset() }
+        }
+        .help("분류 제목을 끌어 순서 변경 · 우클릭으로 위/아래 이동")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(section.title)
+        .accessibilityHint("분류 순서 변경 가능")
+        .accessibilityAction(named: Text("위로 이동")) { moveUp() }
+        .accessibilityAction(named: Text("아래로 이동")) { moveDown() }
+    }
+    private func moveUp() {
+        guard index > 0 else { return }
+        layout.move(section, relativeTo: visibleOrder[index - 1], after: false)
+    }
+    private func moveDown() {
+        guard index + 1 < visibleOrder.count else { return }
+        layout.move(section, relativeTo: visibleOrder[index + 1], after: true)
+    }
+}
+
+private struct SidebarSectionDropDelegate: DropDelegate {
+    let target: SidebarSectionID
+    let layout: SidebarLayoutService
+    @Binding var dropAfter: Bool?
+
+    func validateDrop(info: DropInfo) -> Bool {
+        info.hasItemsConforming(to: [SidebarSectionHeader.dragType])
+    }
+    func dropEntered(info: DropInfo) { dropAfter = info.location.y >= 12 }
+    func dropExited(info: DropInfo) { dropAfter = nil }
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        dropAfter = info.location.y >= 12
+        return DropProposal(operation: .move)
+    }
+    func performDrop(info: DropInfo) -> Bool {
+        let after = info.location.y >= 12
+        dropAfter = nil
+        guard let provider = info.itemProviders(for: [SidebarSectionHeader.dragType]).first else { return false }
+        provider.loadDataRepresentation(forTypeIdentifier: SidebarSectionHeader.dragType.identifier) { data, _ in
+            guard let data, let raw = String(data: data, encoding: .utf8),
+                  let source = SidebarSectionID(rawValue: raw) else { return }
+            Task { @MainActor in layout.move(source, relativeTo: target, after: after) }
+        }
+        return true
     }
 }

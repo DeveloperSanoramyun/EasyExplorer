@@ -122,3 +122,17 @@ The runner compiles the actual core services and creates temporary normal and
 hostile archives. It does not modify user files. UI, real removable/network
 volumes, iCloud accounts, release signing and notarization require separate
 integration checks.
+
+## Sidebar section order
+
+Drag a section heading (for example Recent) above or below another heading.
+A blue line shows the insertion point. Right-click a heading to move it up,
+down, to the top, or restore the default order. The saved order is shared by
+all windows and survives relaunches. Hidden empty sections retain their slot.
+File dragging and pinned-folder ordering continue to use separate drag types.
+
+Run the isolated preference/reorder regression checks with:
+
+```sh
+bash Tests/run-sidebar-layout-tests.sh
+```

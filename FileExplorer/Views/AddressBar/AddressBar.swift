@@ -44,6 +44,8 @@ struct AddressBar: View {
         HStack(spacing: 8) {
             navButtons
             Divider().frame(height: 16)
+            newFolderButton
+            Divider().frame(height: 16)
             Group {
                 if isEditing {
                     pathTextField
@@ -84,6 +86,24 @@ struct AddressBar: View {
         guard isActivePane else { return false }
         guard let w = hostWindow else { return true }
         return w.isKeyWindow || w.isMainWindow
+    }
+
+    /// Always available even when the optional action toolbar is hidden.
+    private var newFolderButton: some View {
+        Button {
+            // Reveal the new folder even when a search/filter was active.
+            tab.resetSearch()
+            searchFocused = false
+            tab.createNewFolder()
+        } label: {
+            Label("새 폴더", systemImage: "folder.badge.plus")
+                .fixedSize()
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .disabled(tab.hasActiveTransfer || TrashHelper.isInTrash(tab.currentURL))
+        .help("현재 폴더에 새 폴더 만들기 (⌘⇧N)")
+        .accessibilityLabel("새 폴더 만들기")
     }
 
     // MARK: - Search (inline in the AddressBar row)

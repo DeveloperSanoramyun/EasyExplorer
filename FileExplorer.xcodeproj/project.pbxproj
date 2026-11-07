@@ -58,6 +58,7 @@
 		8B32E4D3BADB57A29F79871A /* PreviewPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0973B0650B6D51C9AC91C6AE /* PreviewPane.swift */; };
 		996A43CDCBE55151AC17F37E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3BDFE1516DF754DF8B399EE1 /* Assets.xcassets */; };
 		AB1000000000000000000001 /* SafeFileOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB1000000000000000000002; };
+		AB2000000000000000000001 /* SidebarLayoutService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB2000000000000000000002; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -116,6 +117,7 @@
 		21A99926D258574F8BFD1B16 /* FileExplorer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FileExplorer.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB1000000000000000000002 /* SafeFileOperations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/SafeFileOperations.swift; sourceTree = "<group>"; };
 		AB1000000000000000000004 /* ArchiveBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ArchiveBridge.h; sourceTree = "<group>"; };
+		AB2000000000000000000002 /* SidebarLayoutService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/SidebarLayoutService.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -152,6 +154,7 @@
 				E12A13157232544D813FB70E /* FileSystemService.swift */,
 				5DA37549E4505D0082641A02 /* FileOperationService.swift */,
 				AB1000000000000000000002 /* SafeFileOperations.swift */,
+				AB2000000000000000000002 /* SidebarLayoutService.swift */,
 				AB1000000000000000000004 /* ArchiveBridge.h */,
 				AC91FEDC22D15D608F9E85BB /* ClipboardService.swift */,
 				E41E39B3CA0751B3904E9DF3 /* FileWatcherService.swift */,
@@ -271,6 +274,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AB1000000000000000000001 /* SafeFileOperations.swift in Sources */,
+				AB2000000000000000000001 /* SidebarLayoutService.swift in Sources */,
 				5604FAC6FCE35825A704634F /* FileExplorerApp.swift in Sources */,
 				C988739AC7825026B85F9616 /* ContentView.swift in Sources */,
 				D5C82B9EC80D471297BD49EC /* PaneBrowser.swift in Sources */,

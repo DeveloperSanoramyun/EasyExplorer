@@ -520,7 +520,12 @@ final class TabViewModel: ObservableObject, Identifiable {
             // listing refresh — external rename / delete via Finder /
             // Terminal would otherwise leave dangling IDs that fail
             // every subsequent operation silently.
-            let liveIDs = Set(items.map(\.url))
+            let folderIDs = Set(items.map(\.url))
+            // A listing refresh only describes direct children. During a
+            // search, selected results may live elsewhere in the tree or
+            // on another volume; validate them against the displayed rows.
+            let liveIDs = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? folderIDs : Set(visibleItems.map(\.url))
             if !selectedIDs.isSubset(of: liveIDs) {
                 selectedIDs.formIntersection(liveIDs)
             }
@@ -539,7 +544,7 @@ final class TabViewModel: ObservableObject, Identifiable {
             // Invalidate cached folder sizes for items that no longer
             // exist. Other entries stay cached — the user paid for
             // them once and the underlying tree may not have changed.
-            FolderSizeService.shared.invalidateMissing(from: liveIDs, in: currentURL)
+            FolderSizeService.shared.invalidateMissing(from: folderIDs, in: currentURL)
             // Stop inline audio preview if the playing track just
             // vanished from the listing (trashed / deleted / moved) —
             // otherwise it keeps playing for a file that's no longer
@@ -670,9 +675,10 @@ final class TabViewModel: ObservableObject, Identifiable {
 
     // MARK: Selection helpers
 
-    /// URLs of currently selected items (resolved against the live `items`).
+    /// Resolve actions and previews against the same rows the user sees,
+    /// including recursive, global, tag and content-search results.
     var selectedURLs: [URL] {
-        items.filter { selectedIDs.contains($0.url) }.map(\.url)
+        visibleItems.filter { selectedIDs.contains($0.url) }.map(\.url)
     }
 
     /// Replace the selection with a single item and arm the shift-click
