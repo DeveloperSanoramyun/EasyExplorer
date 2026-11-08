@@ -34,12 +34,25 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        List {
-            ForEach(visibleSectionIDs) { section in
-                sectionView(section)
+        // Native List section headers can consume drag gestures before
+        // SwiftUI's onDrag sees them. Keep headings as ordinary views.
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                ForEach(visibleSectionIDs) { section in
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionHeader(section)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        sectionView(section)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
         }
-        .listStyle(.sidebar)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("sidebar-section-scroll")
     }
 
     @ViewBuilder
@@ -67,7 +80,7 @@ struct SidebarView: View {
     @ViewBuilder
     private var iCloudSection: some View {
         if let iCloudURL = Self.iCloudDriveURL() {
-            Section {
+            VStack(alignment: .leading, spacing: 4) {
                 SidebarItem(
                     url: iCloudURL,
                     displayName: "iCloud Drive",
@@ -75,7 +88,7 @@ struct SidebarView: View {
                     symbolColor: .accentColor,
                     tab: tab
                 )
-            } header: { sectionHeader(.iCloud) }
+            }
         }
     }
 
@@ -91,7 +104,7 @@ struct SidebarView: View {
 
     @ViewBuilder
     private var pinnedSection: some View {
-        Section {
+        VStack(alignment: .leading, spacing: 4) {
             if bookmarks.pinned.isEmpty {
                 Text("Drag a folder here to add it")
                     .font(.caption)
@@ -134,7 +147,7 @@ struct SidebarView: View {
                     }
                 }
             }
-        } header: { sectionHeader(.favorites) }
+        }
         // Accept any folder URL dragged here → pin it.
         .dropDestination(for: URL.self) { droppedURLs, _ in
             var pinned = false
@@ -150,7 +163,7 @@ struct SidebarView: View {
 
     @ViewBuilder
     private var quickAccessSection: some View {
-        Section {
+        VStack(alignment: .leading, spacing: 4) {
             ForEach(QuickAccess.all, id: \.self) { item in
                 SidebarItem(
                     url: item.url,
@@ -160,18 +173,18 @@ struct SidebarView: View {
                     tab: tab
                 )
             }
-        } header: { sectionHeader(.quickAccess) }
+        }
     }
 
     // MARK: Locations
 
     @ViewBuilder
     private var thisMacSection: some View {
-        Section {
+        VStack(alignment: .leading, spacing: 4) {
             ForEach(rootStore.macRoots) { node in
                 SidebarFolderRow(node: node, tab: tab, depth: 0)
             }
-        } header: { sectionHeader(.locations) }
+        }
     }
 
     // MARK: Tags
@@ -182,7 +195,7 @@ struct SidebarView: View {
     /// per-tag index.
     @ViewBuilder
     private var tagsSection: some View {
-        Section {
+        VStack(alignment: .leading, spacing: 4) {
             ForEach(TagService.standardTags, id: \.name) { tag in
                 Button {
                     tab.searchByTag(tag.name)
@@ -198,7 +211,7 @@ struct SidebarView: View {
                 }
                 .buttonStyle(.plain)
             }
-        } header: { sectionHeader(.tags) }
+        }
     }
 
     // MARK: Recent
@@ -209,7 +222,7 @@ struct SidebarView: View {
             // Sidebar only renders the top 12 to keep the column from
             // becoming a wall — the underlying store retains 50, the
             // rest are reachable when needed.
-            Section {
+            VStack(alignment: .leading, spacing: 4) {
                 ForEach(bookmarks.recents.prefix(12), id: \.self) { url in
                     SidebarItem(
                         url: url,
@@ -223,7 +236,7 @@ struct SidebarView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(.tertiary)
                     .font(.caption)
-            } header: { sectionHeader(.recent) }
+            }
         }
     }
 
@@ -231,7 +244,7 @@ struct SidebarView: View {
 
     @ViewBuilder
     private var trashSection: some View {
-        Section {
+        VStack(alignment: .leading, spacing: 4) {
             ForEach(rootStore.externalTrash, id: \.self) { url in
                 SidebarItem(url: url, displayName: "Trash — " + url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent,
                             symbol: "trash", symbolColor: .secondary, tab: tab)
@@ -256,7 +269,7 @@ struct SidebarView: View {
                     tab.reload()
                 }
             }
-        } header: { sectionHeader(.trash) }
+        }
     }
 }
 
@@ -280,6 +293,13 @@ private struct SidebarItem: View {
             } icon: {
                 Image(systemName: symbol)
                     .foregroundStyle(symbolColor)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+            .background {
+                if tab.currentURL == url { RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.12)) }
             }
         }
         .buttonStyle(.plain)
@@ -400,6 +420,8 @@ private struct SidebarFolderRow: View {
                 }
             }
             .padding(.leading, CGFloat(depth) * 12)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 5)
 
             if node.isExpanded, let kids = node.children {
                 ForEach(kids) { child in
@@ -580,18 +602,32 @@ private struct SidebarSectionHeader: View {
     let visibleOrder: [SidebarSectionID]
     @ObservedObject var layout: SidebarLayoutService
     @State private var dropAfter: Bool?
+    @State private var hovering = false
 
     private var index: Int { visibleOrder.firstIndex(of: section) ?? 0 }
     var body: some View {
         HStack(spacing: 6) {
             Text(section.title)
             Spacer(minLength: 4)
+            HStack(spacing: 5) {
+                Button(action: moveUp) { Image(systemName: "chevron.up") }
+                    .disabled(index == 0).help("분류를 위로 이동")
+                    .accessibilityLabel("\(section.title) 위로 이동")
+                Button(action: moveDown) { Image(systemName: "chevron.down") }
+                    .disabled(index >= visibleOrder.count - 1).help("분류를 아래로 이동")
+                    .accessibilityLabel("\(section.title) 아래로 이동")
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 10, weight: .semibold))
+            .opacity(hovering ? 1 : 0)
+            .allowsHitTesting(hovering)
             Image(systemName: "line.3.horizontal")
                 .font(.system(size: 10)).foregroundStyle(.tertiary)
                 .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24)
         .contentShape(Rectangle())
+        .onHover { hovering = $0 }
         .overlay(alignment: .top) {
             if dropAfter == false { Rectangle().fill(Color.accentColor).frame(height: 2).allowsHitTesting(false) }
         }
@@ -599,7 +635,13 @@ private struct SidebarSectionHeader: View {
             if dropAfter == true { Rectangle().fill(Color.accentColor).frame(height: 2).allowsHitTesting(false) }
         }
         .onDrag {
-            NSItemProvider(item: Data(section.rawValue.utf8) as NSData, typeIdentifier: Self.dragType.identifier)
+            let provider = NSItemProvider()
+            let payload = Data(section.rawValue.utf8)
+            provider.registerDataRepresentation(forTypeIdentifier: Self.dragType.identifier, visibility: .ownProcess) { completion in
+                completion(payload, nil)
+                return nil
+            }
+            return provider
         } preview: {
             Label(section.title, systemImage: "line.3.horizontal").padding(8)
         }
@@ -615,7 +657,7 @@ private struct SidebarSectionHeader: View {
             Button("기본 순서로 복원") { layout.reset() }
         }
         .help("분류 제목을 끌어 순서 변경 · 우클릭으로 위/아래 이동")
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel(section.title)
         .accessibilityHint("분류 순서 변경 가능")
         .accessibilityAction(named: Text("위로 이동")) { moveUp() }
