@@ -140,7 +140,7 @@ extension FileItem {
 
 // Resolved off the UI thread while building the directory snapshot, once per
 // extension. Sorting/drawing Kind never queries Launch Services again.
-private enum FileKindCache {
+enum FileKindCache {
     struct Info { let identifier: String?; let label: String; let isPackage: Bool }
     private static let lock = NSLock()
     private static var values: [String: Info] = [:]

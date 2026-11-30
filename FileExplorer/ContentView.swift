@@ -98,8 +98,9 @@ struct ContentView: View {
                 // about *something* — matches Finder's behaviour when
                 // the active focus is the window background rather than
                 // a file.
-                propertiesURL = window.activeTab.selectedURLs.first
-                    ?? window.activeTab.currentURL
+                let tab = window.activeTab
+                propertiesURL = tab.selectedURLs.first
+                    ?? (tab.isShowingAllFiles ? nil : tab.currentURL)
             }
             .onReceive(window.cmd(.feShowBatchRename)) { _ in
                 if window.activeTab.selectedURLs.count >= 2 {
@@ -393,9 +394,9 @@ private struct EditCommands: ViewModifier {
                 // Selection wins; if nothing is selected, fall back to
                 // the current folder so the same shortcut handles both
                 // "copy file path" and "copy folder path".
-                let urls = window.activeTab.selectedURLs.isEmpty
-                    ? [window.activeTab.currentURL]
-                    : window.activeTab.selectedURLs
+                let tab = window.activeTab
+                if tab.isShowingAllFiles && tab.selectedURLs.isEmpty { return }
+                let urls = tab.selectedURLs.isEmpty ? [tab.currentURL] : tab.selectedURLs
                 ClipboardService.copyPathsToPasteboard(urls)
             }
             .onReceive(window.cmd(.feDuplicateSelection)) { _ in
@@ -438,7 +439,9 @@ private struct ViewToggleCommands: ViewModifier {
                 // Per-folder override so this exact folder remembers
                 // the choice, plus update the global default so newly
                 // visited folders inherit the most-recent preference.
-                FolderViewModeService.shared.setMode(mode, for: window.activeTab.currentURL)
+                if !window.activeTab.isShowingAllFiles {
+                    FolderViewModeService.shared.setMode(mode, for: window.activeTab.currentURL)
+                }
                 viewModeRaw = raw
             }
             .onReceive(window.cmd(.feSetGroupBy)) { note in
@@ -537,14 +540,14 @@ private struct StatusBar: View {
                 Text(selectionSummary)
                     .monospacedDigit()
             }
-            if let free = freeSpaceText {
+            if !tab.isShowingAllFiles, let free = freeSpaceText {
                 Divider().frame(height: 12)
                 Text(free)
                     .monospacedDigit()
                     .help("Free space on the volume containing this folder")
             }
             Spacer()
-            Text(tab.currentURL.path)
+            Text(locationText)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -573,6 +576,11 @@ private struct StatusBar: View {
     private var itemSummary: String {
         let visible = tab.visibleItems
         let total = visible.count
+        if tab.isShowingAllFiles {
+            if total == 0 { return tab.allFiles?.isLoading == true ? "Gathering files…" : "No files" }
+            if tab.allFiles?.hasMore == true { return "Latest \(total) files · more available" }
+            return "\(total) file\(total == 1 ? "" : "s")"
+        }
         let folders = visible.filter { $0.isDirectory && !$0.isPackage }.count
         let files = total - folders
         if total == 0 {
@@ -585,6 +593,15 @@ private struct StatusBar: View {
             return "\(total) item\(total == 1 ? "" : "s")"
         }
         return "\(total) items · \(folders) folder\(folders == 1 ? "" : "s"), \(files) file\(files == 1 ? "" : "s")"
+    }
+
+    /// In All Files each row lives somewhere else, so show where the
+    /// selected one is.
+    private var locationText: String {
+        guard tab.isShowingAllFiles else { return tab.currentURL.path }
+        let selected = tab.selectedURLs
+        guard selected.count == 1, let url = selected.first else { return "All Files" }
+        return url.deletingLastPathComponent().path
     }
 
     private var selectionSummary: String {

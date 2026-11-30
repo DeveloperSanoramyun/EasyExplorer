@@ -49,6 +49,8 @@ struct AddressBar: View {
             Group {
                 if isEditing {
                     pathTextField
+                } else if tab.isShowingAllFiles {
+                    allFilesLocation
                 } else {
                     breadcrumb
                 }
@@ -101,9 +103,28 @@ struct AddressBar: View {
         }
         .buttonStyle(.borderless)
         .controlSize(.small)
-        .disabled(tab.hasActiveTransfer || TrashHelper.isInTrash(tab.currentURL))
+        .disabled(tab.hasActiveTransfer || tab.isShowingAllFiles || TrashHelper.isInTrash(tab.currentURL))
         .help("현재 폴더에 새 폴더 만들기 (⌘⇧N)")
         .accessibilityLabel("새 폴더 만들기")
+    }
+
+    /// Stands in for the breadcrumb: All Files has no path.
+    private var allFilesLocation: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "square.stack.3d.up")
+                .foregroundStyle(.secondary)
+                .feFont(size: 11)
+            Text("All Files").feFont(size: 12)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(
+            RoundedRectangle(cornerRadius: 4)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { beginEditing() }
     }
 
     // MARK: - Search (inline in the AddressBar row)
@@ -121,7 +142,9 @@ struct AddressBar: View {
                     .feFont(size: 12)
             }
             .buttonStyle(.borderless)
-            .help(tab.searchScope == .thisMac
+            .disabled(tab.isShowingAllFiles)
+            .help(tab.isShowingAllFiles ? "Searching All Files"
+                  : tab.searchScope == .thisMac
                   ? "Searching all of This Mac — click to limit to current folder"
                   : "Searching current folder — click to search This Mac")
 
@@ -133,6 +156,10 @@ struct AddressBar: View {
             if let search = tab.spotlightService, search.hasMore {
                 Button("More…") { search.loadMore() }
                     .help("Results are limited; load the next 500 matches")
+            } else if let all = tab.allFiles, all.hasMore {
+                Button("More…") { all.loadMore() }
+                    .disabled(all.isLoading)
+                    .help("Show the next 500 older files")
             }
             TextField(searchPlaceholder, text: $tab.searchQuery)
                 .textFieldStyle(.plain)
@@ -140,7 +167,7 @@ struct AddressBar: View {
                 .frame(width: 220)
                 .focused($searchFocused)
                 .onExitCommand { tab.resetSearch() }
-            if let spotlight = tab.spotlightService, spotlight.isSearching {
+            if tab.spotlightService?.isSearching == true || tab.allFiles?.isLoading == true {
                 ProgressView()
                     .progressViewStyle(.circular)
                     .scaleEffect(0.45)
@@ -209,10 +236,11 @@ struct AddressBar: View {
     }
 
     private var isFilterBarShowing: Bool {
-        !tab.searchQuery.isEmpty || tab.hasActiveSearchFilter || tab.filterBarVisible
+        tab.isShowingAllFiles || !tab.searchQuery.isEmpty || tab.hasActiveSearchFilter || tab.filterBarVisible
     }
 
     private var searchPlaceholder: String {
+        if tab.isShowingAllFiles { return "Search All Files" }
         switch tab.searchScope {
         case .folder:  return "Search \(tab.currentURL.lastPathComponent)"
         case .thisMac: return "Search This Mac"
@@ -593,7 +621,7 @@ struct ToolbarViewModePicker: View {
     @AppStorage("fe.viewMode") private var viewModeRaw: String = FileViewMode.details.rawValue
 
     private var currentMode: FileViewMode {
-        if let folder = folderModes.mode(for: tab.currentURL) {
+        if !tab.isShowingAllFiles, let folder = folderModes.mode(for: tab.currentURL) {
             return folder
         }
         return FileViewMode(rawValue: viewModeRaw) ?? .details

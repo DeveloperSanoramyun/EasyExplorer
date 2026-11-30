@@ -56,15 +56,36 @@ struct FileListView: View {
     /// back to the global default — which the View menu also updates
     /// so unseen folders pick up whatever was last selected.
     private var effectiveMode: FileViewMode {
-        if let folder = folderModes.mode(for: tab.currentURL) {
+        if !tab.isShowingAllFiles, let folder = folderModes.mode(for: tab.currentURL) {
             return folder
         }
         return FileViewMode(rawValue: viewModeRaw) ?? .details
     }
 
     @ViewBuilder
+    private var allFilesEmptyState: some View {
+        if tab.allFiles?.isLoading == true {
+            VStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Gathering files…").foregroundStyle(.secondary)
+            }
+        } else if let notice = tab.allFiles?.notice {
+            ContentUnavailableView("Cannot list files", systemImage: "exclamationmark.triangle",
+                                   description: Text(notice))
+        } else if tab.searchQuery.isEmpty && !tab.hasActiveSearchFilter {
+            ContentUnavailableView("No files", systemImage: "doc",
+                                   description: Text("Spotlight returned no files. Check that indexing is on."))
+        } else {
+            ContentUnavailableView("No Matches", systemImage: "magnifyingglass",
+                                   description: Text("No files match the search and filters."))
+        }
+    }
+
+    @ViewBuilder
     private var emptyStateOverlay: some View {
-        if tab.isLoading && tab.visibleItems.isEmpty {
+        if tab.isShowingAllFiles {
+            if tab.visibleItems.isEmpty { allFilesEmptyState }
+        } else if tab.isLoading && tab.visibleItems.isEmpty {
             VStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 Text("Loading folder…").foregroundStyle(.secondary)
@@ -424,21 +445,23 @@ struct DetailsTableView: View {
             .filter { selection.contains($0.url) && $0.isDirectory && !$0.isPackage }
             .map(\.url))
         if selection.isEmpty {
-            newSubmenu
-            Divider()
-            Button("Paste") { tab.paste() }
-                .keyboardShortcut("v", modifiers: .command)
-                .disabled(!clipboard.hasContent)
-            Button("Copy Folder Path") {
-                ClipboardService.copyPathsToPasteboard([tab.currentURL])
+            if !tab.isShowingAllFiles {
+                newSubmenu
+                Divider()
+                Button("Paste") { tab.paste() }
+                    .keyboardShortcut("v", modifiers: .command)
+                    .disabled(!clipboard.hasContent)
+                Button("Copy Folder Path") {
+                    ClipboardService.copyPathsToPasteboard([tab.currentURL])
+                }
+                Button("Open in Terminal") {
+                    TerminalLauncher.open(tab.currentURL)
+                }
+                Button("Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([tab.currentURL])
+                }
+                Divider()
             }
-            Button("Open in Terminal") {
-                TerminalLauncher.open(tab.currentURL)
-            }
-            Button("Show in Finder") {
-                NSWorkspace.shared.activateFileViewerSelecting([tab.currentURL])
-            }
-            Divider()
             sortBySubmenu
             viewBySubmenu
             Divider()
@@ -468,7 +491,7 @@ struct DetailsTableView: View {
                 .keyboardShortcut("c", modifiers: .command)
             Button("Paste") { tab.paste() }
                 .keyboardShortcut("v", modifiers: .command)
-                .disabled(!clipboard.hasContent)
+                .disabled(!clipboard.hasContent || tab.isShowingAllFiles)
             Button("Copy Path") {
                 ClipboardService.copyPathsToPasteboard(Array(selection))
             }
@@ -1065,7 +1088,8 @@ private struct TableDropCatcher: NSViewRepresentable {
     private func wire(_ v: TableDropCatcherView) {
         let tab = self.tab
         v.resolveDestination = {
-            MainActor.assumeIsolated { tab.currentURL }
+            // nil refuses the drop: All Files has no folder to receive it.
+            MainActor.assumeIsolated { tab.isShowingAllFiles ? nil : tab.currentURL }
         }
         v.performDrop = { sources in
             MainActor.assumeIsolated {

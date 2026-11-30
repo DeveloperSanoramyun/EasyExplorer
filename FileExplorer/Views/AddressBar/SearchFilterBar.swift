@@ -18,7 +18,7 @@ struct SearchFilterBar: View {
     @ObservedObject var tab: TabViewModel
 
     var body: some View {
-        if !tab.searchQuery.isEmpty || tab.hasActiveSearchFilter || tab.filterBarVisible {
+        if tab.isShowingAllFiles || !tab.searchQuery.isEmpty || tab.hasActiveSearchFilter || tab.filterBarVisible {
             HStack(spacing: 6) {
                 Text("Filter:")
                     .font(.caption)
@@ -29,7 +29,9 @@ struct SearchFilterBar: View {
                     isActive: tab.searchKindFilter != .all,
                     icon: "tag"
                 ) {
-                    ForEach(TabViewModel.KindFilter.allCases) { kind in
+                    ForEach(TabViewModel.KindFilter.allCases.filter {
+                        !(tab.isShowingAllFiles && $0 == .folder)
+                    }) { kind in
                         Button {
                             tab.searchKindFilter = kind
                         } label: {

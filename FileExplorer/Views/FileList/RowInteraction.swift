@@ -351,6 +351,7 @@ func fileListDropInto(_ folder: URL, dropped: [URL], tab: TabViewModel) -> Bool 
 @discardableResult
 @MainActor
 func fileListDropIntoCurrentFolder(_ droppedURLs: [URL], tab: TabViewModel) -> Bool {
+    guard !tab.isShowingAllFiles else { return false }
     let sources = droppedURLs.filter { $0.deletingLastPathComponent() != tab.currentURL }
     guard !sources.isEmpty else { return false }
     tab.transferDropped(sources, to: tab.currentURL, mode: fileListDropMode())
@@ -519,7 +520,7 @@ func fileListRowContextMenu(for item: FileItem, tab: TabViewModel) -> some View 
         ClipboardService.shared.copy(Array(tab.selectedIDs))
     }
     Button("Paste") { tab.paste() }
-        .disabled(!ClipboardService.shared.hasContent)
+        .disabled(!ClipboardService.shared.hasContent || tab.isShowingAllFiles)
     Button("Copy Path") {
         ensureFileListSelection(includes: url, tab: tab)
         ClipboardService.copyPathsToPasteboard(Array(tab.selectedIDs))
@@ -562,25 +563,27 @@ func fileListBlankContextMenu<ModeMenu: View>(
         .disabled(!tab.hasOperationResults || tab.hasActiveTransfer)
     Button("Retry Failed Items") { tab.retryFailedOperation() }
         .disabled(!tab.canRetryOperation)
-    Menu("New") {
-        Button("Folder") { tab.createNewFolder() }
-        Button("Text File") {
-            tab.createNewFile(baseName: "New Text File", extension: "txt")
+    if !tab.isShowingAllFiles {
+        Menu("New") {
+            Button("Folder") { tab.createNewFolder() }
+            Button("Text File") {
+                tab.createNewFile(baseName: "New Text File", extension: "txt")
+            }
         }
+        Divider()
+        Button("Paste") { tab.paste() }
+            .disabled(!ClipboardService.shared.hasContent)
+        Button("Copy Folder Path") {
+            ClipboardService.copyPathsToPasteboard([tab.currentURL])
+        }
+        Button("Open in Terminal") {
+            TerminalLauncher.open(tab.currentURL)
+        }
+        Button("Show in Finder") {
+            NSWorkspace.shared.activateFileViewerSelecting([tab.currentURL])
+        }
+        Divider()
     }
-    Divider()
-    Button("Paste") { tab.paste() }
-        .disabled(!ClipboardService.shared.hasContent)
-    Button("Copy Folder Path") {
-        ClipboardService.copyPathsToPasteboard([tab.currentURL])
-    }
-    Button("Open in Terminal") {
-        TerminalLauncher.open(tab.currentURL)
-    }
-    Button("Show in Finder") {
-        NSWorkspace.shared.activateFileViewerSelecting([tab.currentURL])
-    }
-    Divider()
     Menu("Sort By") {
         ForEach(FileItem.SortKey.allCases) { key in
             Button(key.rawValue) { tab.setSort(key) }

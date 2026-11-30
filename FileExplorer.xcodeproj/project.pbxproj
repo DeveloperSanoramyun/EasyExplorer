@@ -24,6 +24,7 @@
 		22152A32B12C5A4CB30C9ADB /* ArchiveService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AF83A9F609752BA8D095A9B /* ArchiveService.swift */; };
 		16B524F3895255AD992AFF7C /* TagService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5563688245235B6BA8013459 /* TagService.swift */; };
 		ED51C144444156BCBC3C445D /* SpotlightSearchService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E96231F9243A5D83A6BF1399 /* SpotlightSearchService.swift */; };
+		A1F17E5000000000000000B1 /* AllFilesService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F17E5000000000000000F1 /* AllFilesService.swift */; };
 		20AF97F35D9857AFB6178E4A /* FolderSizeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DAAB1109A0A5D0EB425C0F6 /* FolderSizeService.swift */; };
 		455430DD4F8E5258B2A75932 /* TrashService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B3FC98F19BD5D71856B5925 /* TrashService.swift */; };
 		10FD4388FEB9505CA951C40A /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96EA61001BCE598CA128CDE5 /* NotificationService.swift */; };
@@ -79,6 +80,7 @@
 		5AF83A9F609752BA8D095A9B /* ArchiveService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ArchiveService.swift; path = Services/ArchiveService.swift; sourceTree = "<group>"; };
 		5563688245235B6BA8013459 /* TagService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TagService.swift; path = Services/TagService.swift; sourceTree = "<group>"; };
 		E96231F9243A5D83A6BF1399 /* SpotlightSearchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SpotlightSearchService.swift; path = Services/SpotlightSearchService.swift; sourceTree = "<group>"; };
+		A1F17E5000000000000000F1 /* AllFilesService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AllFilesService.swift; path = Services/AllFilesService.swift; sourceTree = "<group>"; };
 		5DAAB1109A0A5D0EB425C0F6 /* FolderSizeService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FolderSizeService.swift; path = Services/FolderSizeService.swift; sourceTree = "<group>"; };
 		6B3FC98F19BD5D71856B5925 /* TrashService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TrashService.swift; path = Services/TrashService.swift; sourceTree = "<group>"; };
 		96EA61001BCE598CA128CDE5 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NotificationService.swift; path = Services/NotificationService.swift; sourceTree = "<group>"; };
@@ -162,6 +164,7 @@
 				5AF83A9F609752BA8D095A9B /* ArchiveService.swift */,
 				5563688245235B6BA8013459 /* TagService.swift */,
 				E96231F9243A5D83A6BF1399 /* SpotlightSearchService.swift */,
+				A1F17E5000000000000000F1 /* AllFilesService.swift */,
 				5DAAB1109A0A5D0EB425C0F6 /* FolderSizeService.swift */,
 				6B3FC98F19BD5D71856B5925 /* TrashService.swift */,
 				96EA61001BCE598CA128CDE5 /* NotificationService.swift */,
@@ -292,6 +295,7 @@
 				22152A32B12C5A4CB30C9ADB /* ArchiveService.swift in Sources */,
 				16B524F3895255AD992AFF7C /* TagService.swift in Sources */,
 				ED51C144444156BCBC3C445D /* SpotlightSearchService.swift in Sources */,
+				A1F17E5000000000000000B1 /* AllFilesService.swift in Sources */,
 				20AF97F35D9857AFB6178E4A /* FolderSizeService.swift in Sources */,
 				455430DD4F8E5258B2A75932 /* TrashService.swift in Sources */,
 				10FD4388FEB9505CA951C40A /* NotificationService.swift in Sources */,

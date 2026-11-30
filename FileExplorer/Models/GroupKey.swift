@@ -76,7 +76,11 @@ enum GroupKey: String, CaseIterable, Identifiable {
     ]
 
     private func typeBucket(for item: FileItem) -> String {
-        guard let utiID = item.typeIdentifier,
+        Self.typeBucket(identifier: item.typeIdentifier)
+    }
+
+    static func typeBucket(identifier: String?) -> String {
+        guard let utiID = identifier,
               let ut = UTType(utiID) else { return "Other" }
         if ut.conforms(to: .image) { return "Image" }
         if ut.conforms(to: .movie) || ut.conforms(to: .video) { return "Video" }

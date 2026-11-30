@@ -53,7 +53,7 @@ struct TabBar: View {
                                 openWindow(value: url)
                                 window.closeTab(at: index)
                             }
-                            .disabled(window.tabs.count <= 1)
+                            .disabled(window.tabs.count <= 1 || tab.isShowingAllFiles)
                         }
                         .onDrag {
                             draggingTabID = tab.id
@@ -188,6 +188,7 @@ private struct TabChip: View {
     }
 
     private var title: String {
+        if tab.isShowingAllFiles { return "All Files" }
         let url = tab.currentURL
         if url.path == NSHomeDirectory() { return "Home" }
         if url.path == "/" { return "Macintosh HD" }

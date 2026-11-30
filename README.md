@@ -39,6 +39,15 @@ Downloads, removable/network volumes) on first access to each.
   change confirmation, slow-second-click to rename)
 - **Search**: incremental folder-local filter, plus Spotlight-backed
   system-wide search and tag search
+- **All Files**: the sidebar's top entry lists files from all your folders,
+  newest first, 500 at a time. Search and the kind/size/date filters query
+  Spotlight, so they cover every file rather than only the loaded page.
+  Left out: `~/Library` (except iCloud Drive and CloudStorage), hidden files,
+  package contents, and `node_modules`/`__pycache__`/`DerivedData`/`Pods`/
+  `venv`/`target`/`build` folders. External volumes and files Spotlight does
+  not index are not listed. Column sorting reorders the loaded files. Since it
+  is not a folder, paste, new file/folder, duplicate and background drops are
+  disabled there.
 - **Previews**: QuickLook pane for images/PDF/text/video/audio, inline audio
   playback, video poster frames
 - **File operations**: copy/move/rename/trash/permanent-delete with

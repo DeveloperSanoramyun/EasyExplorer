@@ -57,16 +57,20 @@ final class TabViewModel: ObservableObject, Identifiable {
         FileItem.SortKey(rawValue: UserDefaults.standard.string(forKey: "fe.sortKey") ?? "")
             ?? .name {
         didSet {
-            UserDefaults.standard.set(sortKey.rawValue, forKey: "fe.sortKey")
-            persistFolderSort()
+            if !isShowingAllFiles {
+                UserDefaults.standard.set(sortKey.rawValue, forKey: "fe.sortKey")
+                persistFolderSort()
+            }
             cachedVisibleItems = nil
         }
     }
     @Published var sortAscending: Bool =
         UserDefaults.standard.object(forKey: "fe.sortAscending") as? Bool ?? true {
         didSet {
-            UserDefaults.standard.set(sortAscending, forKey: "fe.sortAscending")
-            persistFolderSort()
+            if !isShowingAllFiles {
+                UserDefaults.standard.set(sortAscending, forKey: "fe.sortAscending")
+                persistFolderSort()
+            }
             cachedVisibleItems = nil
         }
     }
@@ -224,19 +228,119 @@ final class TabViewModel: ObservableObject, Identifiable {
     }
     @Published var searchContents = false { didSet { searchQueryChanged() } }
 
+    // MARK: All Files
+
+    /// True while the tab shows every user file on this Mac instead of a
+    /// folder. `currentURL` keeps the folder to return to, so anything
+    /// that writes "into the current folder" must be refused meanwhile —
+    /// otherwise it would land somewhere the user can't see.
+    @Published private(set) var isShowingAllFiles = false
+    private(set) var allFiles: AllFilesService?
+    @Published private var allFileRows: [FileItem] = [] { didSet { cachedVisibleItems = nil } }
+    private var allFilesObservers: [AnyCancellable] = []
+    private var sortBeforeAllFiles: (key: FileItem.SortKey, ascending: Bool)?
+
+    func showAllFiles() {
+        guard !isShowingAllFiles else { return }
+        resetSearch()
+        filterBarVisible = false
+        renamingItemID = nil
+        selectedIDs.removeAll()
+        selectionAnchor = nil
+        // Park the folder behind the view: no listing, watcher or errors.
+        listingControl?.cancel(); listingTask?.cancel()
+        listingControl = nil; listingTask = nil; reloadGeneration = UUID()
+        reloadDebounceTask?.cancel(); reloadPending = false
+        isLoading = false
+        watcher.stop()
+        errorMessage = nil; permissionBlockedURL = nil
+        AudioPreviewService.shared.stop()
+
+        sortBeforeAllFiles = (sortKey, sortAscending)
+        isShowingAllFiles = true
+        sortKey = .dateModified
+        sortAscending = false
+
+        let service = AllFilesService()
+        allFiles = service
+        allFilesObservers = [
+            service.$items.sink { [weak self] rows in self?.applyAllFiles(rows) },
+            service.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        ]
+        updateAllFilesRequest()
+    }
+
+    /// Drop the virtual view. The caller must reload and re-watch the
+    /// folder it ends up on. Returns false if All Files wasn't showing.
+    @discardableResult
+    private func leaveAllFiles() -> Bool {
+        guard isShowingAllFiles else { return false }
+        allFilesObservers = []
+        allFiles?.stop()
+        allFiles = nil
+        allFileRows = []
+        // Restore while the flag is still set so nothing gets persisted.
+        if let previous = sortBeforeAllFiles {
+            sortKey = previous.key
+            sortAscending = previous.ascending
+            sortBeforeAllFiles = nil
+        }
+        isShowingAllFiles = false
+        renamingItemID = nil
+        selectedIDs.removeAll()
+        selectionAnchor = nil
+        searchQuery = ""
+        searchScope = .folder
+        if hasActiveSearchFilter { resetSearchFilters() }
+        filterBarVisible = false
+        cachedVisibleItems = nil
+        items = sorted(items)
+        AudioPreviewService.shared.stop()
+        return true
+    }
+
+    private func updateAllFilesRequest() {
+        allFiles?.load(.init(name: searchQuery.trimmingCharacters(in: .whitespacesAndNewlines),
+                             contents: searchContents,
+                             kind: searchKindFilter,
+                             size: searchSizeFilter,
+                             date: searchDateFilter))
+    }
+
+    private func applyAllFiles(_ rows: [FileItem]) {
+        // Prune only what just disappeared. A freshly renamed file is
+        // selected before Spotlight has reported it, so "not in the new
+        // rows" alone would wrongly deselect it.
+        let gone = Set(allFileRows.map(\.url)).subtracting(rows.map(\.url))
+        allFileRows = rows
+        guard !gone.isEmpty else { return }
+        if !selectedIDs.isDisjoint(with: gone) { selectedIDs.subtract(gone) }
+        if let anchor = selectionAnchor, gone.contains(anchor) { selectionAnchor = nil }
+        if let renaming = renamingItemID, gone.contains(renaming) { renamingItemID = nil }
+        if let playing = AudioPreviewService.shared.playingURL, gone.contains(playing) {
+            AudioPreviewService.shared.stop()
+        }
+    }
+
+    private func refuseInAllFiles(_ action: String) -> Bool {
+        guard isShowingAllFiles else { return false }
+        reportOpError("All Files isn't a folder. Open a folder first to \(action).")
+        return true
+    }
+
     // MARK: Search filters
 
     /// Optional kind filter applied on top of the search query. `.all`
     /// means "don't filter by kind"; the others bucket items the same
     /// way GroupKey.type does.
     @Published var searchKindFilter: KindFilter = .all {
-        didSet { cachedVisibleItems = nil; objectWillChange.send() }
+        didSet { cachedVisibleItems = nil; updateAllFilesRequest(); objectWillChange.send() }
     }
     @Published var searchSizeFilter: SizeFilter = .all {
-        didSet { cachedVisibleItems = nil; objectWillChange.send() }
+        didSet { cachedVisibleItems = nil; updateAllFilesRequest(); objectWillChange.send() }
     }
     @Published var searchDateFilter: DateFilter = .all {
-        didSet { cachedVisibleItems = nil; objectWillChange.send() }
+        didSet { cachedVisibleItems = nil; updateAllFilesRequest(); objectWillChange.send() }
     }
     /// Manually toggled via AddressBar's funnel button so the kind/size/
     /// date filter chips are reachable even when the user isn't
@@ -353,9 +457,9 @@ final class TabViewModel: ObservableObject, Identifiable {
     private var back: [URL] = []
     private var forward: [URL] = []
 
-    var canGoBack: Bool { !back.isEmpty }
-    var canGoForward: Bool { !forward.isEmpty }
-    var canGoUp: Bool { currentURL.path != "/" }
+    var canGoBack: Bool { isShowingAllFiles || !back.isEmpty }
+    var canGoForward: Bool { !isShowingAllFiles && !forward.isEmpty }
+    var canGoUp: Bool { !isShowingAllFiles && currentURL.path != "/" }
 
     /// Back history in chronological order (oldest first). The address
     /// bar's ▾ dropdown reverses this to show the most recent at the
@@ -429,7 +533,10 @@ final class TabViewModel: ObservableObject, Identifiable {
         // Validation belongs to the background listing. A synchronous
         // access probe here can freeze navigation to cloud/network folders.
         guard url.isFileURL else { reportOpError("Only local or mounted folder paths can be opened."); return }
-        if recordHistory { back.append(currentURL); forward.removeAll() }
+        let leftAllFiles = leaveAllFiles()
+        // All Files sits on top of `currentURL`; going there from it
+        // mustn't push a duplicate history entry.
+        if recordHistory && !(leftAllFiles && url == currentURL) { back.append(currentURL); forward.removeAll() }
         currentURL = url
         selectedIDs.removeAll()
         selectionAnchor = nil
@@ -449,9 +556,13 @@ final class TabViewModel: ObservableObject, Identifiable {
         BookmarkService.shared.recordVisit(url)
     }
 
-    func goBack()    { guard let p = back.popLast()    else { return }; forward.append(currentURL); currentURL = p; selectedIDs.removeAll(); selectionAnchor = nil; resetSearchForNavigation(); applyFolderSort(); reload(); startWatching() }
-    func goForward() { guard let n = forward.popLast() else { return }; back.append(currentURL); currentURL = n; selectedIDs.removeAll(); selectionAnchor = nil; resetSearchForNavigation(); applyFolderSort(); reload(); startWatching() }
+    func goBack()    {
+        // Back from All Files returns to the folder underneath it.
+        if leaveAllFiles() { reload(); startWatching(); return }
+        guard let p = back.popLast()    else { return }; forward.append(currentURL); currentURL = p; selectedIDs.removeAll(); selectionAnchor = nil; resetSearchForNavigation(); applyFolderSort(); reload(); startWatching() }
+    func goForward() { guard !isShowingAllFiles, let n = forward.popLast() else { return }; back.append(currentURL); currentURL = n; selectedIDs.removeAll(); selectionAnchor = nil; resetSearchForNavigation(); applyFolderSort(); reload(); startWatching() }
     func goUp() {
+        guard !isShowingAllFiles else { return }
         let parent = currentURL.deletingLastPathComponent()
         guard parent.path != currentURL.path else { return }
         navigate(to: parent)
@@ -463,6 +574,7 @@ final class TabViewModel: ObservableObject, Identifiable {
     /// retraces the user's path.
     func goBack(to target: URL) {
         guard let idx = back.lastIndex(of: target) else { return }
+        leaveAllFiles()
         // Everything strictly after `target` in `back`, plus current URL,
         // moves to forward. Reversed so popLast() yields them in the
         // user's original chronological order.
@@ -482,6 +594,7 @@ final class TabViewModel: ObservableObject, Identifiable {
     /// dropdown next to the Forward button.
     func goForward(to target: URL) {
         guard let idx = forward.lastIndex(of: target) else { return }
+        leaveAllFiles()
         // forward[idx] is the destination. Items AFTER idx in `forward`
         // are "between" current and target; they go back onto the back
         // stack so the user can rewind.
@@ -528,6 +641,7 @@ final class TabViewModel: ObservableObject, Identifiable {
     private var listingControl: OperationControl?
     private var reloadPending = false
     func reload() {
+        if isShowingAllFiles { allFiles?.refresh(); return }
         if listingTask != nil, lastListedURL == currentURL {
             reloadPending = true
             return
@@ -820,7 +934,13 @@ final class TabViewModel: ObservableObject, Identifiable {
         if let cachedVisibleItems { return cachedVisibleItems }
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let base: [FileItem]
-        if q.isEmpty {
+        if isShowingAllFiles {
+            // The name filter here only bridges the gap until the new
+            // query returns. Content matches can't be re-checked locally.
+            base = sorted(q.isEmpty || searchContents
+                          ? allFileRows
+                          : allFileRows.filter { $0.name.localizedCaseInsensitiveContains(q) })
+        } else if q.isEmpty {
             base = items
         } else if searchScope == .thisMac {
             // System-wide: results come exclusively from Spotlight.
@@ -931,6 +1051,13 @@ final class TabViewModel: ObservableObject, Identifiable {
         }
         tagSearchSnapshot = nil   // any divergence exits tag mode
 
+        // Inside All Files the search field narrows that view.
+        if isShowingAllFiles {
+            spotlightService = nil
+            updateAllFilesRequest()
+            return
+        }
+
         if q.isEmpty {
             spotlightService?.stop()
             spotlightService = nil
@@ -957,6 +1084,7 @@ final class TabViewModel: ObservableObject, Identifiable {
     /// turns the file list into "all Red-tagged files on this Mac",
     /// using Spotlight's `kMDItemUserTags` index for the match.
     func searchByTag(_ tagName: String) {
+        if leaveAllFiles() { reload(); startWatching() }
         resetSearchFilters()
         // Provision the spotlight wrapper before switching scope so
         // `searchQueryChanged()` finds something to re-use.
@@ -1025,13 +1153,14 @@ final class TabViewModel: ObservableObject, Identifiable {
     /// Finder's ⌘D — copy each selected item next to itself, then
     /// select the duplicates so the user can immediately rename them.
     func duplicateSelected() {
-        guard !selectedURLs.isEmpty else { return }
+        guard !selectedURLs.isEmpty, !refuseInAllFiles("duplicate items") else { return }
         transferDropped(selectedURLs, to: currentURL, mode: .copy)
     }
 
     // MARK: New folder
 
     func createNewFolder() {
+        if refuseInAllFiles("create a folder") { return }
         do {
             let url = try FileOperationService.createNewFolder(in: currentURL)
             reload()
@@ -1049,6 +1178,7 @@ final class TabViewModel: ObservableObject, Identifiable {
     /// Create an empty file from a built-in template (plain text only
     /// for now). Pre-selects + opens inline rename, same as new folder.
     func createNewFile(baseName: String, extension ext: String, contents: Data? = nil) {
+        if refuseInAllFiles("create a file") { return }
         do {
             let url = try FileOperationService.createNewFile(
                 in: currentURL,
@@ -1195,6 +1325,7 @@ final class TabViewModel: ObservableObject, Identifiable {
         // still holds what WE wrote (preserving Cut = move semantics),
         // or to file URLs another app (Finder…) copied since. nil when
         // neither offers files.
+        if refuseInAllFiles("paste") { return }
         guard let contents = ClipboardService.shared.resolvePasteContents() else { return }
         guard !hasActiveTransfer else {
             reportOpError("Another file operation is in progress. Wait for it to finish.")

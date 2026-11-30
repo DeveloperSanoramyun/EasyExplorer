@@ -19,7 +19,7 @@ struct ActionToolbar: View {
         HStack(spacing: 4) {
             button("plus.rectangle.on.folder",
                    help: "New Folder (⌘⇧N)",
-                   enabled: true) {
+                   enabled: !tab.isShowingAllFiles) {
                 tab.createNewFolder()
             }
 
@@ -37,7 +37,7 @@ struct ActionToolbar: View {
             }
             button("doc.on.clipboard",
                    help: "Paste (⌘V)",
-                   enabled: clipboard.hasContent) {
+                   enabled: clipboard.hasContent && !tab.isShowingAllFiles) {
                 tab.paste()
             }
 
@@ -50,7 +50,7 @@ struct ActionToolbar: View {
             }
             button("plus.square.on.square",
                    help: "Duplicate (⌘D)",
-                   enabled: !tab.selectedURLs.isEmpty) {
+                   enabled: !tab.selectedURLs.isEmpty && !tab.isShowingAllFiles) {
                 tab.duplicateSelected()
             }
 

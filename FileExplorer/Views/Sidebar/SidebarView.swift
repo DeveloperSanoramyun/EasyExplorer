@@ -38,6 +38,9 @@ struct SidebarView: View {
         // SwiftUI's onDrag sees them. Keep headings as ordinary views.
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                // Fixed above the sections: it isn't a folder, and stays
+                // out of the user's saved section order.
+                allFilesRow
                 ForEach(visibleSectionIDs) { section in
                     VStack(alignment: .leading, spacing: 6) {
                         sectionHeader(section)
@@ -53,6 +56,30 @@ struct SidebarView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityIdentifier("sidebar-section-scroll")
+    }
+
+    private var allFilesRow: some View {
+        Button { tab.showAllFiles() } label: {
+            Label {
+                Text("All Files")
+                    .feFont(size: 13)
+                    .foregroundStyle(tab.isShowingAllFiles ? Color.accentColor : .primary)
+            } icon: {
+                Image(systemName: "square.stack.3d.up")
+                    .foregroundStyle(Color.accentColor)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+            .background {
+                if tab.isShowingAllFiles {
+                    RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.12))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .help("Every file in your folders, newest first")
     }
 
     @ViewBuilder
@@ -279,7 +306,7 @@ private struct SidebarItem: View {
             Label {
                 Text(displayName)
                     .feFont(size: 13)
-                    .foregroundStyle(tab.currentURL == url ? Color.accentColor : .primary)
+                    .foregroundStyle(tab.currentURL == url && !tab.isShowingAllFiles ? Color.accentColor : .primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             } icon: {
@@ -291,7 +318,7 @@ private struct SidebarItem: View {
             .padding(.vertical, 5)
             .contentShape(Rectangle())
             .background {
-                if tab.currentURL == url { RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.12)) }
+                if tab.currentURL == url && !tab.isShowingAllFiles { RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.12)) }
             }
         }
         .buttonStyle(.plain)
@@ -355,7 +382,7 @@ private struct SidebarFolderRow: View {
                 } label: {
                     Label(node.displayName, systemImage: node.symbol)
                         .feFont(size: 13)
-                        .foregroundStyle(tab.currentURL == node.url ? Color.accentColor : .primary)
+                        .foregroundStyle(tab.currentURL == node.url && !tab.isShowingAllFiles ? Color.accentColor : .primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
