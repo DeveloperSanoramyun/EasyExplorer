@@ -17,20 +17,25 @@ import CoreServices
 final class FileWatcherService {
 
     private var stream: FSEventStreamRef?
-    private var onChange: (() -> Void)?
+    private var watchedPath = ""
+    private var onChange: ((Bool) -> Void)?
 
     /// Begin watching `url`. Replaces any previous watch.
-    func watch(_ url: URL, onChange: @escaping () -> Void) {
+    func watch(_ url: URL, onChange: @escaping (Bool) -> Void) {
         stop()
         self.onChange = onChange
 
         // Trampoline from C callback back to Swift instance.
-        let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
+        watchedPath = url.standardizedFileURL.path
+        let callback: FSEventStreamCallback = { _, info, count, rawPaths, flags, _ in
             guard let info = info else { return }
             let watcher = Unmanaged<FileWatcherService>.fromOpaque(info).takeUnretainedValue()
-            DispatchQueue.main.async {
-                watcher.onChange?()
+            let paths = unsafeBitCast(rawPaths, to: NSArray.self) as? [String] ?? []
+            let forceFlags = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount)
+            let relevant = (0..<min(count, paths.count)).contains {
+                (flags[$0] & forceFlags) != 0 || FileWatcherService.affectsListing(eventPath: paths[$0], watchedPath: watcher.watchedPath)
             }
+            watcher.onChange?(relevant)
         }
 
         var context = FSEventStreamContext(
@@ -49,7 +54,7 @@ final class FileWatcherService {
             pathsToWatch,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
             latency,
-            FSEventStreamCreateFlags(kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagFileEvents)
+            FSEventStreamCreateFlags(kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes)
         ) else {
             return
         }
@@ -57,6 +62,17 @@ final class FileWatcherService {
         FSEventStreamSetDispatchQueue(stream, DispatchQueue.main)
         FSEventStreamStart(stream)
         self.stream = stream
+    }
+
+    /// A deep descendant change invalidates size caches but must not
+    /// repeatedly reload the parent's unchanged directory listing.
+    static func affectsListing(eventPath: String, watchedPath: String) -> Bool {
+        func normalized(_ path: String) -> String {
+            let path = URL(fileURLWithPath: path).standardizedFileURL.path
+            return path.hasPrefix("/private/var/") ? String(path.dropFirst(8)) : path
+        }
+        let event = normalized(eventPath), root = normalized(watchedPath)
+        return event == root || normalized((event as NSString).deletingLastPathComponent) == root
     }
 
     func stop() {

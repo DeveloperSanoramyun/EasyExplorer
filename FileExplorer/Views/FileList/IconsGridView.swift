@@ -93,11 +93,11 @@ struct IconsGridView: View {
                             // beginRowDrag.
                             .onDrag { beginRowDrag(item.url, tab: tab) }
                             .folderDropTarget(
-                                isFolder: FileSystemService.isReadableDirectory(item.url)
+                                isFolder: item.isDirectory && !item.isPackage
                             ) { droppedURLs in
                                 fileListDropInto(item.url, dropped: droppedURLs, tab: tab)
                             }
-                            .contextMenu { fileListRowContextMenu(for: item.url, tab: tab) }
+                            .contextMenu { fileListRowContextMenu(for: item, tab: tab) }
                         }
                     }
                     .padding(10)

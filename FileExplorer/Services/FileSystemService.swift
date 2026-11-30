@@ -39,47 +39,23 @@ enum FileSystemService {
 
     /// Read the contents of a directory URL into `FileItem`s. Throws on
     /// permission denied or non-directory paths.
-    static func listDirectory(at url: URL, includeHidden: Bool = false) throws -> [FileItem] {
-        let resourceKeys: [URLResourceKey] = [
-            .isDirectoryKey, .isPackageKey, .isHiddenKey, .isSymbolicLinkKey,
-            .fileSizeKey, .contentModificationDateKey, .creationDateKey,
-            .contentAccessDateKey,
-            .typeIdentifierKey, .nameKey, .tagNamesKey,
-        ]
-
+    static func listDirectory(at url: URL, includeHidden: Bool = false,
+                              control: OperationControl = OperationControl()) throws -> [FileItem] {
+        try control.check()
         let children: [URL]
         do {
-            children = try FileManager.default.contentsOfDirectory(
-                at: url,
-                includingPropertiesForKeys: resourceKeys,
-                options: includeHidden ? [] : [.skipsHiddenFiles]
-            )
-        } catch {
-            // Convert raw POSIX / Cocoa errors into a typed payload the
-            // UI can branch on (permission vs missing vs other).
-            throw mapError(error, for: url)
+            // Name enumeration does not wait for tags, type handlers or
+            // cloud metadata. Hydrate only cheap filesystem attributes.
+            children = try FileManager.default.contentsOfDirectory(at: url,
+                includingPropertiesForKeys: nil, options: includeHidden ? [] : [.skipsHiddenFiles])
+        } catch { throw mapError(error, for: url) }
+        var items: [FileItem] = []
+        items.reserveCapacity(children.count)
+        for child in children {
+            try control.check()
+            if let item = FileItem.from(url: child) { items.append(item) }
         }
-
-        return children.compactMap { childURL -> FileItem? in
-            let values = try? childURL.resourceValues(forKeys: Set(resourceKeys))
-            let isDir = values?.isDirectory ?? false
-            let isPkg = values?.isPackage ?? false
-            return FileItem(
-                id: childURL,
-                url: childURL,
-                name: values?.name ?? childURL.lastPathComponent,
-                isDirectory: isDir,
-                isPackage: isPkg,
-                isHidden: values?.isHidden ?? false,
-                isSymlink: values?.isSymbolicLink ?? false,
-                size: isDir ? nil : Int64(values?.fileSize ?? 0),
-                dateModified: values?.contentModificationDate,
-                dateCreated: values?.creationDate,
-                dateAccessed: values?.contentAccessDate,
-                typeIdentifier: values?.typeIdentifier,
-                tagNames: values?.tagNames ?? []
-            )
-        }
+        return items
     }
 
     /// Returns true if URL points to a readable directory.

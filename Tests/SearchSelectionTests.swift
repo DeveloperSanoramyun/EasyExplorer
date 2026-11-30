@@ -60,6 +60,7 @@ import AppKit
         try await wait { prepared.results.contains(external) }
         tab.searchScope = .thisMac
         tab.spotlightService = prepared
+        try await wait { tab.visibleItems.contains { $0.url == external } }
         tab.selectOnly(external)
         try expect(tab.selectedURLs == [external], "global result outside current folder resolves as selected file")
         let marker2 = current.appendingPathComponent("refresh-marker-2.txt")

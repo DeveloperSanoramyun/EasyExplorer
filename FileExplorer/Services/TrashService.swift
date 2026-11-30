@@ -155,27 +155,24 @@ enum TrashService {
 // MARK: - Path helper
 
 enum TrashHelper {
-    /// URL of the current user's Trash folder. Cached on first access.
-    static let trashURL: URL = {
-        let fm = FileManager.default
-        if let url = try? fm.url(for: .trashDirectory, in: .userDomainMask,
-                                  appropriateFor: nil, create: false) {
-            return url.standardizedFileURL
-        }
-        return fm.homeDirectoryForCurrentUser
-            .appendingPathComponent(".Trash")
-            .standardizedFileURL
-    }()
+    // Render-time path classification must never enumerate disks or resolve
+    // symlinks. Volume roots are refreshed by the sidebar's background scan.
+    static let trashURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".Trash").standardizedFileURL
+    private static let lock = NSLock()
+    private static var volumeRoots: [String] = ["/.Trashes/" + String(getuid())]
 
-    /// True when `url` lives anywhere inside the Trash folder.
+    static func updateMountedVolumes(_ volumes: [URL]) {
+        let uid = String(getuid())
+        let roots = volumes.map { $0.appendingPathComponent(".Trashes/" + uid).standardizedFileURL.path }
+        lock.lock(); volumeRoots = roots; lock.unlock()
+    }
+
     static func isInTrash(_ url: URL) -> Bool {
-        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
-        var roots = [trashURL]
-        roots += (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: []) ?? [])
-            .map { $0.appendingPathComponent(".Trashes/" + String(getuid())) }
-        return roots.contains {
-            let root = $0.resolvingSymlinksInPath().standardizedFileURL.path
-            return path == root || path.hasPrefix(root + "/")
-        }
+        let path = url.standardizedFileURL.path
+        let homeRoot = trashURL.path
+        if path == homeRoot || path.hasPrefix(homeRoot + "/") { return true }
+        lock.lock(); let roots = volumeRoots; lock.unlock()
+        return roots.contains { path == $0 || path.hasPrefix($0 + "/") }
     }
 }

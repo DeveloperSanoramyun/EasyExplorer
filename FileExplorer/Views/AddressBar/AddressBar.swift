@@ -371,52 +371,8 @@ struct AddressBar: View {
     /// subfolders of `url` so the user can hop sideways into a sibling.
     /// SwiftUI lazily evaluates Menu content, so the directory listing
     /// only happens on click — not on every breadcrumb redraw.
-    @ViewBuilder
     private func childFoldersMenu(for url: URL) -> some View {
-        Menu {
-            let folders = childFolders(of: url)
-            if folders.isEmpty {
-                Text("No subfolders").foregroundStyle(.tertiary)
-            } else {
-                ForEach(folders.prefix(childFoldersLimit), id: \.url) { folder in
-                    Button {
-                        tab.navigate(to: folder.url)
-                    } label: {
-                        Label(folder.name, systemImage: "folder")
-                    }
-                }
-                if folders.count > childFoldersLimit {
-                    Divider()
-                    Text("\(folders.count - childFoldersLimit) more hidden — open the folder to browse all.")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                }
-            }
-        } label: {
-            Image(systemName: "chevron.right")
-                .feFont(size: 9, weight: .semibold)
-                .foregroundStyle(.tertiary)
-                .padding(.horizontal, 4)
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-    }
-
-    /// Hard cap on how many entries the dropdown shows — past 50 the
-    /// menu turns into a wall of text and tapping anything becomes
-    /// guesswork. The user has the file list itself for the long tail.
-    private var childFoldersLimit: Int { 50 }
-
-    private func childFolders(of url: URL) -> [FileItem] {
-        // Bail early on non-directories or anything we can't read; the
-        // menu just shows "No subfolders" in that case.
-        guard FileSystemService.isReadableDirectory(url) else { return [] }
-        let listing = (try? FileSystemService.listDirectory(at: url, includeHidden: false)) ?? []
-        return listing
-            .filter { $0.isDirectory && !$0.isPackage }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        BreadcrumbFolderMenu(url: url, tab: tab)
     }
 
     // MARK: - Edit-mode text field
@@ -748,4 +704,71 @@ extension Notification.Name {
     static let feShowPermissionGuide      = Notification.Name("FE.ShowPermissionGuide")
     // Split (dual-pane) view toggle (⌥⌘S)
     static let feToggleSplit              = Notification.Name("FE.ToggleSplit")
+}
+
+
+/// Menus are built during SwiftUI updates too. Their content must never
+/// enumerate a filesystem synchronously on the main thread.
+private struct BreadcrumbFolderMenu: View {
+    let url: URL
+    @ObservedObject var tab: TabViewModel
+    @State private var isPresented = false
+    @State private var folders: [FileItem] = []
+    @State private var loading = true
+    @State private var failure: String?
+
+    var body: some View {
+        Button { isPresented.toggle() } label: {
+            Image(systemName: "chevron.right")
+                .feFont(size: 9, weight: .semibold).foregroundStyle(.tertiary)
+                .padding(.horizontal, 4).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless).fixedSize()
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 6) {
+                if loading { ProgressView("Loading…").controlSize(.small) }
+                else if let failure { Text(failure).foregroundStyle(.secondary) }
+                else if folders.isEmpty { Text("No subfolders").foregroundStyle(.secondary) }
+                else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(folders.prefix(50), id: \.url) { folder in
+                                Button {
+                                    isPresented = false
+                                    tab.navigate(to: folder.url)
+                                } label: {
+                                    Label(folder.name, systemImage: "folder")
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.vertical, 5)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                            if folders.count > 50 { Text("Open this location to browse all folders.").foregroundStyle(.secondary) }
+                        }
+                    }
+                    .frame(maxHeight: 320)
+                }
+            }
+            .padding(12).frame(minWidth: 180, maxWidth: 360)
+            // A popover's contents are created only on explicit presentation.
+            // No ancestor directories are scanned during normal navigation.
+            .task(id: url) {
+                loading = true; failure = nil
+                let control = OperationControl()
+                let result = await withTaskCancellationHandler {
+                    await Task.detached(priority: .utility) {
+                        Result { try FileSystemService.listDirectory(at: url, control: control)
+                            .filter { $0.isDirectory && !$0.isPackage }
+                            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
+                    }.value
+                } onCancel: { control.cancel() }
+                guard !Task.isCancelled else { return }
+                switch result {
+                case .success(let rows): folders = rows
+                case .failure(let error): failure = error.localizedDescription
+                }
+                loading = false
+            }
+        }
+    }
 }

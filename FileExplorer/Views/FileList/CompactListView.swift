@@ -56,7 +56,7 @@ struct CompactListView: View {
                                 // Per-row drop target + purple hover
                                 // highlight (folders only).
                                 .folderDropTarget(
-                                    isFolder: FileSystemService.isReadableDirectory(item.url)
+                                    isFolder: item.isDirectory && !item.isPackage
                                 ) { droppedURLs in
                                     fileListDropInto(item.url, dropped: droppedURLs, tab: tab)
                                 }
@@ -182,6 +182,6 @@ struct CompactListView: View {
                               tab: tab, slowRename: slowRename)
             }
         )
-        .contextMenu { fileListRowContextMenu(for: item.url, tab: tab) }
+        .contextMenu { fileListRowContextMenu(for: item, tab: tab) }
     }
 }

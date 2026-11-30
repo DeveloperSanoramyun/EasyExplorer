@@ -22,7 +22,7 @@ struct PreviewPane: View {
     /// and leak — a QuickLook renderer per file. QLPreviewView is
     /// WebKit-backed for many types and accumulates memory if hammered,
     /// eventually OOM-aborting the app.
-    @State private var previewURL: URL?
+    @State private var previewItem: FileItem?
 
     /// The single selected item, or nil when the selection isn't exactly
     /// one item. Drives the debounce.
@@ -47,7 +47,7 @@ struct PreviewPane: View {
                 try? await Task.sleep(nanoseconds: 150_000_000)
                 if Task.isCancelled { return }
             }
-            previewURL = target
+            previewItem = target.flatMap { target in tab.visibleItems.first { $0.url == target } }
         }
     }
 
@@ -69,7 +69,7 @@ struct PreviewPane: View {
     private var content: some View {
         // Multi-selection reads the LIVE count (no debounce needed — it's
         // a cheap text view). Single-file preview reads the DEBOUNCED
-        // `previewURL` so the QuickLook renderer only loads once the user
+        // `previewItem` so the QuickLook renderer only loads once the user
         // stops scrubbing.
         if tab.selectedURLs.count > 1 {
             ContentUnavailableView(
@@ -77,8 +77,9 @@ struct PreviewPane: View {
                 systemImage: "square.stack.3d.up",
                 description: Text("Select a single item to preview.")
             )
-        } else if let url = previewURL {
-            if FileSystemService.isReadableDirectory(url) {
+        } else if let item = previewItem {
+            let url = item.url
+            if item.isDirectory && !item.isPackage {
                 folderSummary(for: url)
             } else {
                 QuickLookView(url: url)

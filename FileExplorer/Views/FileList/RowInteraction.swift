@@ -304,11 +304,7 @@ final class SlowClickRename {
 /// context-menu item, which used to each carry their own copy.
 @MainActor
 func openFileListEntry(_ url: URL, tab: TabViewModel) {
-    if FileSystemService.isReadableDirectory(url) {
-        tab.navigate(to: url)
-    } else {
-        NSWorkspace.shared.open(url)
-    }
+    tab.openEntry(url)
 }
 
 /// Promote a right-clicked / drop-targeted row to the selection when it
@@ -471,32 +467,13 @@ private func lassoAutoScrollIfNeeded(
     }
 }
 
-/// "Open With" submenu for a file — lists every app Launch Services
-/// offers as a handler, marks the default, and falls back to a chooser.
-/// Shared by every view mode (gesture views + the Details Table) so a
-/// launch failure surfaces the same way everywhere.
+/// Application discovery is an explicit user action. Building row menus must
+/// never enumerate Launch Services handlers, app bundles or their icons.
 @ViewBuilder
 @MainActor
 func openWithFileMenu(for url: URL, tab: TabViewModel) -> some View {
-    Menu("Open With") {
-        let apps = AppLauncherService.applications(handlerFor: url)
-        ForEach(apps) { app in
-            Button {
-                AppLauncherService.open([url], with: app.url, tab: tab)
-            } label: {
-                Label {
-                    Text(app.isDefault ? "\(app.name) (default)" : app.name)
-                } icon: {
-                    Image(nsImage: app.icon)
-                }
-            }
-        }
-        if !apps.isEmpty {
-            Divider()
-        }
-        Button("Other Application…") {
-            AppLauncherService.chooseApplication(for: [url], tab: tab)
-        }
+    Button("Open With…") {
+        AppLauncherService.chooseApplication(for: [url], tab: tab)
     }
 }
 
@@ -508,7 +485,9 @@ func openWithFileMenu(for url: URL, tab: TabViewModel) -> some View {
 /// missing "Open in Terminal" for folders that Icons already had.
 @ViewBuilder
 @MainActor
-func fileListRowContextMenu(for url: URL, tab: TabViewModel) -> some View {
+func fileListRowContextMenu(for item: FileItem, tab: TabViewModel) -> some View {
+    let url = item.url
+    let isFolder = item.isDirectory && !item.isPackage
     Button("Open") { openFileListEntry(url, tab: tab) }
     browserEnhancedActions(for: [url], tab: tab)
     Button("Compress to ZIP") {
@@ -522,12 +501,12 @@ func fileListRowContextMenu(for url: URL, tab: TabViewModel) -> some View {
     if TrashHelper.isInTrash(url) {
         Button("Restore from Trash") { TrashService.restore([url]); tab.reload() }
     }
-    if FileSystemService.isReadableDirectory(url) {
+    if isFolder {
         Button("Calculate Size") {
             Task { await FolderSizeService.shared.calculate(url); tab.objectWillChange.send() }
         }
     }
-    if !FileSystemService.isReadableDirectory(url) {
+    if !isFolder {
         openWithFileMenu(for: url, tab: tab)
     }
     Divider()
@@ -555,7 +534,7 @@ func fileListRowContextMenu(for url: URL, tab: TabViewModel) -> some View {
         tab.moveSelectedToTrash()
     }
     Divider()
-    if FileSystemService.isReadableDirectory(url) {
+    if isFolder {
         Button("Open in Terminal") { TerminalLauncher.open(url) }
     }
     Button("Show in Finder") {
@@ -622,8 +601,12 @@ func browserEnhancedActions(for selection: Set<URL>, tab: TabViewModel) -> some 
                 Button("Create Alias") { BrowserActions.createLink(url, alias: true, tab: tab) }
                 Button("Go to Original") { BrowserActions.revealOriginal(url, tab: tab) }
             }
-            if let status = BrowserActions.cloudStatus(url) {
-                Menu(status) {
+            // iCloud container membership is a path check. Fetching live cloud
+            // status here would contact FileProvider while every row renders.
+            let cloudRoot = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Mobile Documents").path + "/"
+            if url.path.hasPrefix(cloudRoot) {
+                Menu("iCloud") {
                     Button("Download for Offline Use") { BrowserActions.cloud(url, download: true, tab: tab) }
                     Button("Remove Local Download") { BrowserActions.cloud(url, download: false, tab: tab) }
                 }

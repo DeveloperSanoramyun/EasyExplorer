@@ -151,6 +151,7 @@ struct ThumbnailIcon: View {
     var pointSize: CGFloat
 
     @State private var loaded: NSImage?
+    @State private var systemImage: NSImage?
 
     /// Identity for `.task(id:)` — when a recycled row is reused for a
     /// different file (or the same file changes on disk), the task
@@ -162,16 +163,15 @@ struct ThumbnailIcon: View {
     }
 
     var body: some View {
-        let useSystem = item.isDirectory && !item.isPackage
+        let useSystem = (item.isDirectory && !item.isPackage) || sizeClass == .small
         // Synchronous cache peek avoids an icon flash for already-warm
         // thumbnails (e.g. scrolling back up).
         let immediate = useSystem ? nil
             : ThumbnailCache.shared.cached(for: item.url,
                                            mtime: item.dateModified,
                                            sizeClass: sizeClass)
-        let img: NSImage = useSystem
-            ? item.systemIcon
-            : (immediate ?? loaded ?? item.systemIcon)
+        let fallback = systemImage ?? NSImage(systemSymbolName: item.isDirectory && !item.isPackage ? "folder.fill" : "doc", accessibilityDescription: nil)!
+        let img: NSImage = useSystem ? fallback : (immediate ?? loaded ?? fallback)
 
         Image(nsImage: img)
             .resizable()
@@ -195,6 +195,10 @@ struct ThumbnailIcon: View {
                 // Reset so a recycled row doesn't flash the previous
                 // file's thumbnail while the new one loads.
                 loaded = nil
+                systemImage = nil
+                let icon = await Task.detached(priority: .utility) { item.systemIcon }.value
+                guard !Task.isCancelled else { return }
+                systemImage = icon
                 guard !useSystem, immediate == nil else { return }
                 let result = await ThumbnailCache.shared.thumbnail(
                     for: item.url,

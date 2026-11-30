@@ -526,6 +526,7 @@ struct IdentifiableURL: Identifiable {
 
 private struct StatusBar: View {
     @ObservedObject var tab: TabViewModel
+    @ObservedObject private var spaceProbe = FreeSpaceProbe.shared
 
     var body: some View {
         HStack(spacing: 12) {
@@ -554,6 +555,10 @@ private struct StatusBar: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
         .background(.bar)
+        .task(id: tab.currentURL) { await spaceProbe.refresh(for: tab.currentURL) }
+        .onChange(of: tab.isLoading) { _, loading in
+            if !loading { Task { await spaceProbe.refresh(for: tab.currentURL) } }
+        }
     }
 
     /// "23 items (5 folders, 18 files)" — folder/file split is what
@@ -571,6 +576,8 @@ private struct StatusBar: View {
         let folders = visible.filter { $0.isDirectory && !$0.isPackage }.count
         let files = total - folders
         if total == 0 {
+            if tab.isLoading { return "Loading folder…" }
+            if tab.errorMessage != nil { return "Folder unavailable" }
             return tab.searchQuery.isEmpty ? "Empty folder" : "No matches"
         }
         if folders == 0 || files == 0 {
@@ -595,12 +602,10 @@ private struct StatusBar: View {
         return "\(count) selected"
     }
 
-    /// "1.2 TB free" — uses Foundation's resource-value cache so the
-    /// underlying `statfs` only runs once per volume between
-    /// invalidations. Returns nil for paths that can't be queried
-    /// (e.g. permission-denied roots like /private/var/db).
+    /// Cached display only. Filesystem capacity is refreshed off the main
+    /// actor when the location or completed directory listing changes.
     private var freeSpaceText: String? {
-        guard let bytes = FreeSpaceProbe.shared.freeBytes(for: tab.currentURL) else {
+        guard let bytes = spaceProbe.cachedBytes(for: tab.currentURL) else {
             return nil
         }
         let formatted = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
@@ -608,44 +613,48 @@ private struct StatusBar: View {
     }
 }
 
-/// Throttled free-space probe. SwiftUI re-renders the StatusBar on
-/// any tab-state change (selection, scroll, search…), so wrapping
-/// `URLResourceKey.volumeAvailableCapacity` in a 5s per-volume cache
-/// keeps the call out of every redraw without making the number stale.
+/// Capacity metadata can block on a network or cloud volume. Views only read
+/// cached values; even volume identification happens in a detached task.
 @MainActor
-private final class FreeSpaceProbe {
+private final class FreeSpaceProbe: ObservableObject {
     static let shared = FreeSpaceProbe()
-
-    private var cache: [String: (bytes: Int64, fetchedAt: Date)] = [:]
+    private struct Reading: Sendable {
+        let bytes: Int64
+    }
+    @Published private var values: [String: Int64] = [:]
+    private var cache: [String: (reading: Reading, fetchedAt: Date)] = [:]
+    private var pending: [String: Task<Reading?, Never>] = [:]
     private let staleAfter: TimeInterval = 5
 
-    func freeBytes(for url: URL) -> Int64? {
-        // Identify the volume root so two folders on the same disk
-        // share a cache entry — Macintosh HD with thousands of folders
-        // shouldn't multiply the cache.
-        let keys: Set<URLResourceKey> = [.volumeURLKey]
-        let volumeURL = (try? url.resourceValues(forKeys: keys))?.volume ?? url
-        let volumePath = volumeURL.path
+    func cachedBytes(for url: URL) -> Int64? { values[url.path] }
 
-        if let hit = cache[volumePath],
-           Date().timeIntervalSince(hit.fetchedAt) < staleAfter {
-            return hit.bytes
+    func refresh(for url: URL) async {
+        let path = url.path
+        if let hit = cache[path], Date().timeIntervalSince(hit.fetchedAt) < staleAfter {
+            return
         }
+        let task: Task<Reading?, Never>
+        if let existing = pending[path] { task = existing }
+        else {
+            task = Task.detached(priority: .utility) { Self.readCapacity(for: url) }
+            pending[path] = task
+        }
+        let result = await task.value
+        // A coalesced caller may have already published this reading.
+        guard pending.removeValue(forKey: path) != nil else { return }
+        if let result {
+            cache[path] = (result, Date())
+            if values[path] != result.bytes { values[path] = result.bytes }
+        } else if values[path] != nil { values[path] = nil }
+    }
 
-        let capacityKeys: Set<URLResourceKey> = [
-            .volumeAvailableCapacityForImportantUsageKey,
-            .volumeAvailableCapacityKey,
-        ]
-        guard let values = try? volumeURL.resourceValues(forKeys: capacityKeys) else {
-            return nil
-        }
-        // `important` is what Finder shows — accounts for purgeable
-        // iCloud caches that the system can reclaim on demand. Falls
-        // back to the raw capacity for older volumes that don't
-        // expose it.
+    private nonisolated static func readCapacity(for url: URL) -> Reading? {
+        let volumeURL = (try? url.resourceValues(forKeys: [.volumeURLKey]))?.volume ?? url
+        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
+        guard let values = try? volumeURL.resourceValues(forKeys: keys) else { return nil }
         let bytes = values.volumeAvailableCapacityForImportantUsage
-            ?? Int64(values.volumeAvailableCapacity ?? 0)
-        cache[volumePath] = (bytes, Date())
-        return bytes > 0 ? bytes : nil
+            ?? values.volumeAvailableCapacity.map(Int64.init)
+        guard let bytes, bytes >= 0 else { return nil }
+        return Reading(bytes: bytes)
     }
 }

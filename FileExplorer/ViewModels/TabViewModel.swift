@@ -32,7 +32,16 @@ final class TabViewModel: ObservableObject, Identifiable {
             if oldValue != currentURL { renamingItemID = nil }
         }
     }
-    @Published private(set) var items: [FileItem] = []
+    @Published private(set) var items: [FileItem] = [] { didSet { cachedVisibleItems = nil } }
+    @Published private(set) var isLoading = false
+    private var cachedVisibleItems: [FileItem]?
+    @Published private var searchRows: [FileItem] = [] { didSet { cachedVisibleItems = nil } }
+    private var searchRowsObserver: AnyCancellable?
+    private var searchRowsTask: Task<Void, Never>?
+    private var searchRowsGeneration = UUID()
+    private let directoryLoader: @Sendable (URL, Bool, OperationControl) throws -> [FileItem]
+    private let fileOpener: (URL, @escaping (Error?) -> Void) -> Void
+
     @Published var selectedIDs: Set<URL> = []
 
     /// Anchor item for ⇧-click range selection. Set by single click /
@@ -50,6 +59,7 @@ final class TabViewModel: ObservableObject, Identifiable {
         didSet {
             UserDefaults.standard.set(sortKey.rawValue, forKey: "fe.sortKey")
             persistFolderSort()
+            cachedVisibleItems = nil
         }
     }
     @Published var sortAscending: Bool =
@@ -57,6 +67,7 @@ final class TabViewModel: ObservableObject, Identifiable {
         didSet {
             UserDefaults.standard.set(sortAscending, forKey: "fe.sortAscending")
             persistFolderSort()
+            cachedVisibleItems = nil
         }
     }
 
@@ -169,7 +180,7 @@ final class TabViewModel: ObservableObject, Identifiable {
     // folder. Stored on the tab so each tab has its own query (matches
     // Windows Explorer per-tab search behaviour).
     @Published var searchQuery: String = "" {
-        didSet { searchQueryChanged() }
+        didSet { cachedVisibleItems = nil; searchQueryChanged() }
     }
 
     /// Scope of the active search.
@@ -179,6 +190,7 @@ final class TabViewModel: ObservableObject, Identifiable {
     }
     @Published var searchScope: SearchScope = .folder {
         didSet {
+            cachedVisibleItems = nil
             // A user-driven scope change always exits tag mode — the
             // snapshot only existed to dodge an immediate filename-
             // search overwrite for the same string when seeding a tag
@@ -198,7 +210,18 @@ final class TabViewModel: ObservableObject, Identifiable {
     private var suppressScopeReset: Bool = false
 
     /// Spotlight search results when scope == .thisMac. nil otherwise.
-    @Published var spotlightService: SpotlightSearchService? = nil
+    @Published var spotlightService: SpotlightSearchService? = nil {
+        didSet {
+            guard oldValue !== spotlightService else { return }
+            searchRowsObserver = nil; spotlightForwarder = nil
+            oldValue?.stop()
+            searchRowsTask?.cancel(); searchRowsGeneration = UUID(); searchRows = []
+            if let service = spotlightService {
+                searchRowsObserver = service.$results.sink { [weak self] urls in self?.hydrateSearchRows(urls) }
+                spotlightForwarder = service.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+            }
+        }
+    }
     @Published var searchContents = false { didSet { searchQueryChanged() } }
 
     // MARK: Search filters
@@ -207,13 +230,13 @@ final class TabViewModel: ObservableObject, Identifiable {
     /// means "don't filter by kind"; the others bucket items the same
     /// way GroupKey.type does.
     @Published var searchKindFilter: KindFilter = .all {
-        didSet { objectWillChange.send() }
+        didSet { cachedVisibleItems = nil; objectWillChange.send() }
     }
     @Published var searchSizeFilter: SizeFilter = .all {
-        didSet { objectWillChange.send() }
+        didSet { cachedVisibleItems = nil; objectWillChange.send() }
     }
     @Published var searchDateFilter: DateFilter = .all {
-        didSet { objectWillChange.send() }
+        didSet { cachedVisibleItems = nil; objectWillChange.send() }
     }
     /// Manually toggled via AddressBar's funnel button so the kind/size/
     /// date filter chips are reachable even when the user isn't
@@ -342,7 +365,15 @@ final class TabViewModel: ObservableObject, Identifiable {
 
     // MARK: Init
 
-    init(startAt url: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    init(startAt url: URL = FileManager.default.homeDirectoryForCurrentUser,
+         directoryLoader: @escaping @Sendable (URL, Bool, OperationControl) throws -> [FileItem] = {
+             try FileSystemService.listDirectory(at: $0, includeHidden: $1, control: $2)
+         },
+         fileOpener: @escaping (URL, @escaping (Error?) -> Void) -> Void = { url, completion in
+             NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { _, error in completion(error) }
+         }) {
+        self.directoryLoader = directoryLoader
+        self.fileOpener = fileOpener
         self.currentURL = url
         applyFolderSort()
         reload()
@@ -350,17 +381,17 @@ final class TabViewModel: ObservableObject, Identifiable {
         sortPersistenceEnabled = true
     }
 
-    deinit { watcher.stop() }
+    deinit { watcher.stop(); listingControl?.cancel(); listingTask?.cancel(); searchRowsTask?.cancel() }
 
     private func startWatching() {
-        watcher.watch(currentURL) { [weak self] in
+        watcher.watch(currentURL) { [weak self] needsReload in
             // FSEvents already coalesces inside its 0.5s latency
             // window, but a folder receiving a flood of writes (a big
             // download / `tar -x`) still drives many callbacks. Add a
             // 300 ms post-event quiet period so reload fires at most
             // once per chunk of activity, not per chunk-of-FSEvent.
             if let self { FolderSizeService.shared.invalidateTree(self.currentURL) }
-            self?.scheduleReload()
+            if needsReload { self?.scheduleReload() }
         }
     }
 
@@ -370,6 +401,7 @@ final class TabViewModel: ObservableObject, Identifiable {
     private var reloadDebounceTask: Task<Void, Never>?
 
     private func scheduleReload() {
+        if listingTask != nil { reloadPending = true; return }
         reloadDebounceTask?.cancel()
         reloadDebounceTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 300_000_000)
@@ -394,12 +426,9 @@ final class TabViewModel: ObservableObject, Identifiable {
         // "Open System Settings" overlay; bailing early here used to
         // leave the previous folder's items rendered behind the error,
         // which looked like a corruption bug.
-        var isDir: ObjCBool = false
-        let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
-        guard exists && isDir.boolValue else {
-            reportOpError("Cannot open \(url.lastPathComponent): not a directory.")
-            return
-        }
+        // Validation belongs to the background listing. A synchronous
+        // access probe here can freeze navigation to cloud/network folders.
+        guard url.isFileURL else { reportOpError("Only local or mounted folder paths can be opened."); return }
         if recordHistory { back.append(currentURL); forward.removeAll() }
         currentURL = url
         selectedIDs.removeAll()
@@ -495,18 +524,51 @@ final class TabViewModel: ObservableObject, Identifiable {
 
     private var reloadGeneration = UUID()
     private var lastListedURL: URL?
+    private var listingTask: Task<Void, Never>?
+    private var listingControl: OperationControl?
+    private var reloadPending = false
     func reload() {
+        if listingTask != nil, lastListedURL == currentURL {
+            reloadPending = true
+            return
+        }
+        listingControl?.cancel(); listingTask?.cancel()
         let generation = UUID(); reloadGeneration = generation
-        let requestedURL = currentURL
-        let includeHidden = showHidden
+        let requestedURL = currentURL, includeHidden = showHidden
         if lastListedURL != requestedURL { items = [] }
         lastListedURL = requestedURL
-        Task { [weak self] in
-            let result: Result<[FileItem], Error> = await Task.detached(priority: .userInitiated) {
-                Result { try FileSystemService.listDirectory(at: requestedURL, includeHidden: includeHidden) }
+        errorMessage = nil; permissionBlockedURL = nil; isLoading = true
+        reloadPending = false
+        let control = OperationControl(); listingControl = control
+        let load = directoryLoader
+        let searchSnapshot = searchRows.map(\.url)
+        let searchGeneration = searchRowsGeneration
+        listingTask = Task { [weak self] in
+            let snapshot = await Task.detached(priority: .userInitiated) {
+                let result = Result { try load(requestedURL, includeHidden, control) }
+                let rows = control.isCancelled ? [] : searchSnapshot.compactMap { FileItem.from(url: $0) }
+                return (result, rows)
             }.value
-            guard let self, self.reloadGeneration == generation, self.currentURL == requestedURL else { return }
-            self.applyListing(result)
+            guard !Task.isCancelled, let self, self.reloadGeneration == generation, self.currentURL == requestedURL else { return }
+            self.listingTask = nil; self.listingControl = nil; self.isLoading = false
+            if self.searchRowsGeneration == searchGeneration { self.searchRows = snapshot.1 }
+            self.applyListing(snapshot.0)
+            if self.reloadPending { self.reloadPending = false; self.scheduleReload() }
+        }
+    }
+
+    private func hydrateSearchRows(_ urls: [URL]) {
+        searchRowsTask?.cancel()
+        let generation = UUID(); searchRowsGeneration = generation
+        guard !urls.isEmpty else { searchRows = []; return }
+        searchRowsTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            guard !Task.isCancelled else { return }
+            let rows = await Task.detached(priority: .userInitiated) {
+                urls.compactMap { FileItem.from(url: $0) }
+            }.value
+            guard !Task.isCancelled, let self, self.searchRowsGeneration == generation else { return }
+            self.searchRows = rows
         }
     }
 
@@ -608,7 +670,9 @@ final class TabViewModel: ObservableObject, Identifiable {
                 return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
             }
         }
-        let order = sortAscending ? cmp : { !cmp($0, $1) }
+        // Negating a strict comparator makes equal keys compare true in
+        // both directions. Reverse the arguments for descending order.
+        let order = sortAscending ? cmp : { cmp($1, $0) }
         return dirs.sorted(by: order) + files.sorted(by: order)
     }
 
@@ -753,6 +817,7 @@ final class TabViewModel: ObservableObject, Identifiable {
     /// Spotlight results depending on `searchScope` + `searchQuery`,
     /// further trimmed by the active kind/size/date filter chips.
     var visibleItems: [FileItem] {
+        if let cachedVisibleItems { return cachedVisibleItems }
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let base: [FileItem]
         if q.isEmpty {
@@ -761,7 +826,7 @@ final class TabViewModel: ObservableObject, Identifiable {
             // System-wide: results come exclusively from Spotlight.
             // Spotlight returns relevance order; pipe through our
             // sorter so column-header clicks re-order globally.
-            base = sorted(spotlightService?.results.compactMap { FileItem.from(url: $0) } ?? [])
+            base = sorted(searchRows)
         } else {
             // Folder scope: in-memory `items.filter` gives instant
             // direct-child matches while Spotlight (scoped to
@@ -770,25 +835,20 @@ final class TabViewModel: ObservableObject, Identifiable {
             let local = items.filter { $0.name.localizedCaseInsensitiveContains(q) }
             var seen = Set(local.map(\.url))
             var merged = local
-            if let spotlight = spotlightService {
-                for url in spotlight.results where !seen.contains(url) {
-                    if let it = FileItem.from(url: url) {
-                        merged.append(it)
-                        seen.insert(url)
-                    }
-                }
-            }
+            for item in searchRows where seen.insert(item.url).inserted { merged.append(item) }
             base = sorted(merged)
         }
         // Filter chips only kick in once the user has set at least one
         // — most folders the user opens shouldn't pay for the predicate
         // chain on every cell update.
-        guard hasActiveSearchFilter else { return base }
-        return base.filter {
+        guard hasActiveSearchFilter else { cachedVisibleItems = base; return base }
+        let filtered = base.filter {
             matchesKindFilter($0)
                 && matchesSizeFilter($0)
                 && matchesDateFilter($0)
         }
+        cachedVisibleItems = filtered
+        return filtered
     }
 
     // MARK: - Filter predicates
@@ -881,8 +941,6 @@ final class TabViewModel: ObservableObject, Identifiable {
         if spotlightService == nil {
             let s = SpotlightSearchService()
             spotlightService = s
-            spotlightForwarder = s.objectWillChange
-                .sink { [weak self] _ in self?.objectWillChange.send() }
         }
         let scopeURL: URL? = (searchScope == .folder) ? currentURL : nil
         spotlightService?.search(q, scope: scopeURL, contents: searchContents)
@@ -905,8 +963,6 @@ final class TabViewModel: ObservableObject, Identifiable {
         if spotlightService == nil {
             let s = SpotlightSearchService()
             spotlightService = s
-            spotlightForwarder = s.objectWillChange
-                .sink { [weak self] _ in self?.objectWillChange.send() }
         }
         // Stash snapshot BEFORE the scope change, and suppress the
         // scope's didSet so it doesn't immediately clear it. Without
@@ -943,18 +999,24 @@ final class TabViewModel: ObservableObject, Identifiable {
     /// closest to the top of the user's list — predictable when they
     /// hit Enter on a mixed selection.
     func openSelected() {
-        let selected = Set(selectedURLs)
-        let ordered = visibleItems.filter { selected.contains($0.url) }
-        var firstDir: URL?
-        for item in ordered {
-            if FileSystemService.isReadableDirectory(item.url) {
-                if firstDir == nil { firstDir = item.url }
-            } else {
-                NSWorkspace.shared.open(item.url)
+        let selected = selectedURLs
+        for url in selected { openEntry(url) }
+    }
+
+    /// File classification runs off the UI thread. Launch failures are surfaced
+    /// through the same operation banner as other file actions.
+    func openEntry(_ url: URL) {
+        Task { [weak self] in
+            let item = await Task.detached(priority: .userInitiated) {
+                FileItem.from(url: url.resolvingSymlinksInPath())
+            }.value
+            guard let self else { return }
+            guard let item else { self.reportOpError("Cannot open \(url.lastPathComponent): the item is missing or inaccessible."); return }
+            if item.isDirectory && !item.isPackage { self.navigate(to: item.url); return }
+            self.fileOpener(url) { [weak self] error in
+                guard let error else { return }
+                Task { @MainActor in self?.reportOpError("Could not open \(url.lastPathComponent): \(error.localizedDescription)") }
             }
-        }
-        if let dir = firstDir {
-            navigate(to: dir)
         }
     }
 

@@ -27,7 +27,7 @@ struct SidebarView: View {
         layout.order.filter {
             switch $0 {
             case .recent: return !bookmarks.recents.isEmpty
-            case .iCloud: return Self.iCloudDriveURL() != nil
+            case .iCloud: return rootStore.iCloudDriveURL != nil
             default: return true
             }
         }
@@ -79,7 +79,7 @@ struct SidebarView: View {
     /// enabled (the folder won't exist otherwise).
     @ViewBuilder
     private var iCloudSection: some View {
-        if let iCloudURL = Self.iCloudDriveURL() {
+        if let iCloudURL = rootStore.iCloudDriveURL {
             VStack(alignment: .leading, spacing: 4) {
                 SidebarItem(
                     url: iCloudURL,
@@ -90,14 +90,6 @@ struct SidebarView: View {
                 )
             }
         }
-    }
-
-    /// Returns iCloud Drive's filesystem URL, or nil if the user has
-    /// it disabled. Falls back through Apple's CloudDocs convention.
-    private static func iCloudDriveURL() -> URL? {
-        let candidate = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
-        return FileSystemService.isReadableDirectory(candidate) ? candidate : nil
     }
 
     // MARK: Favorites (drop-target)
@@ -321,11 +313,7 @@ private struct SidebarItem: View {
             Button("Copy Path") {
                 ClipboardService.copyPathsToPasteboard([url])
             }
-            if FileSystemService.isReadableDirectory(url) {
-                Button("Open in Terminal") {
-                    TerminalLauncher.open(url)
-                }
-            }
+            Button("Open in Terminal") { TerminalLauncher.open(url) }
         }
     }
 }
@@ -464,18 +452,21 @@ private struct SidebarFolderRow: View {
 
 @MainActor
 private final class SidebarRootStore: ObservableObject {
-    @Published private(set) var macRoots: [FolderNode] = []
+    @Published private(set) var macRoots: [FolderNode] = [
+        FolderNode(url: URL(fileURLWithPath: "/"), displayName: "Macintosh HD", symbol: "internaldrive")
+    ]
     let trashURL: URL
     @Published var externalTrash: [URL] = []
+    @Published private(set) var iCloudDriveURL: URL?
+    private var rebuildTask: Task<Void, Never>?
+    private var rebuildPending = false
 
     private var mountObservers: [NSObjectProtocol] = []
     private var activationObserver: NSObjectProtocol?
 
     init() {
         let fm = FileManager.default
-        self.trashURL = (try? fm.url(for: .trashDirectory, in: .userDomainMask,
-                                     appropriateFor: nil, create: false))
-            ?? fm.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
+        self.trashURL = fm.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
 
         rebuildRoots()
 
@@ -513,6 +504,7 @@ private final class SidebarRootStore: ObservableObject {
     }
 
     deinit {
+        rebuildTask?.cancel()
         let center = NSWorkspace.shared.notificationCenter
         mountObservers.forEach { center.removeObserver($0) }
         if let didActivate = activationObserver {
@@ -520,50 +512,50 @@ private final class SidebarRootStore: ObservableObject {
         }
     }
 
-    private func rebuildRoots() {
-        let uid = String(getuid())
-        externalTrash = (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: [.skipHiddenVolumes]) ?? [])
-            .filter { $0.path != "/" }
-            .map { $0.appendingPathComponent(".Trashes/" + uid) }
-            .filter { FileSystemService.isReadableDirectory($0) }
-
-        let fm = FileManager.default
-        var roots: [FolderNode] = [
-            FolderNode(url: URL(fileURLWithPath: "/"),
-                       displayName: "Macintosh HD",
-                       symbol: "internaldrive")
-        ]
-        // Volumes returned by `mountedVolumeURLs` include APFS system
-        // volumes (Preboot / VM / Update / xarts / iSCPreboot / Hardware),
-        // autofs mounts (/System/Volumes/Data/home), and iOS simulator
-        // runtimes the user never asked to see. We filter to match
-        // Finder: only "browsable" volumes that aren't the root
-        // filesystem (which we already added as Macintosh HD) and
-        // aren't internal/simulator mounts.
-        let keys: [URLResourceKey] = [
-            .volumeIsRootFileSystemKey,
-            .volumeIsBrowsableKey,
-            .volumeIsInternalKey
-        ]
-        let mounted = fm.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: []) ?? []
-        for vol in mounted {
-            let values = try? vol.resourceValues(forKeys: Set(keys))
-            // Skip root — already represented as "Macintosh HD".
-            if values?.volumeIsRootFileSystem ?? false { continue }
-            // Finder's "is this user-facing?" flag. False for APFS
-            // system containers (Preboot, VM, Update, xarts, ...).
-            guard values?.volumeIsBrowsable ?? false else { continue }
-            // Belt-and-braces: drop anything mounted under the system
-            // sandbox prefixes even if Browsable lied. Catches the
-            // iOS-simulator runtime volumes (iOS_22D8075, etc.) that
-            // Xcode mounts opaquely.
-            let path = vol.path
-            if path.hasPrefix("/System/Volumes/") { continue }
-            if path.hasPrefix("/Library/Developer/CoreSimulator/") { continue }
-            roots.append(FolderNode(url: vol, symbol: "externaldrive"))
-        }
-        self.macRoots = roots
+    private struct Snapshot: Sendable {
+        var volumes: [URL]
+        var externalTrash: [URL]
+        var iCloud: URL?
     }
+
+    private func rebuildRoots() {
+        guard rebuildTask == nil else { rebuildPending = true; return }
+        rebuildTask = Task { [weak self] in
+            let snapshot = await Task.detached(priority: .utility) { Self.readRoots() }.value
+            guard !Task.isCancelled, let self else { return }
+            let existing = Dictionary(uniqueKeysWithValues: self.macRoots.map { ($0.url, $0) })
+            let rootURL = URL(fileURLWithPath: "/")
+            var nodes = [existing[rootURL] ?? FolderNode(url: rootURL, displayName: "Macintosh HD", symbol: "internaldrive")]
+            nodes += snapshot.volumes.map { existing[$0] ?? FolderNode(url: $0, symbol: "externaldrive") }
+            // Reuse nodes so a focus change never collapses expanded trees.
+            if self.macRoots.map(\.url) != nodes.map(\.url) { self.macRoots = nodes }
+            if self.externalTrash != snapshot.externalTrash { self.externalTrash = snapshot.externalTrash }
+            if self.iCloudDriveURL != snapshot.iCloud { self.iCloudDriveURL = snapshot.iCloud }
+            self.rebuildTask = nil
+            if self.rebuildPending { self.rebuildPending = false; self.rebuildRoots() }
+        }
+    }
+
+    private nonisolated static func readRoots() -> Snapshot {
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.volumeIsRootFileSystemKey, .volumeIsBrowsableKey]
+        let mounted = fm.mountedVolumeURLs(includingResourceValuesForKeys: Array(keys), options: [.skipHiddenVolumes]) ?? []
+        TrashHelper.updateMountedVolumes(mounted)
+        let volumes = mounted.filter { volume in
+            let path = volume.path
+            guard path != "/", !path.hasPrefix("/System/Volumes/"),
+                  !path.hasPrefix("/Library/Developer/CoreSimulator/") else { return false }
+            let values = try? volume.resourceValues(forKeys: keys)
+            return values?.volumeIsRootFileSystem != true && values?.volumeIsBrowsable == true
+        }
+        let trash = volumes.map { $0.appendingPathComponent(".Trashes/" + String(getuid())) }
+            .filter { FileSystemService.isReadableDirectory($0) }
+        let cloud = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
+        var directory: ObjCBool = false
+        let hasCloud = fm.fileExists(atPath: cloud.path, isDirectory: &directory) && directory.boolValue
+        return Snapshot(volumes: volumes, externalTrash: trash, iCloud: hasCloud ? cloud : nil)
+    }
+
 }
 
 // MARK: - Quick Access defaults

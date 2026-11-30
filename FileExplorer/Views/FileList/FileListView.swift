@@ -64,7 +64,17 @@ struct FileListView: View {
 
     @ViewBuilder
     private var emptyStateOverlay: some View {
-        if tab.permissionBlockedURL != nil, let err = tab.errorMessage {
+        if tab.isLoading && tab.visibleItems.isEmpty {
+            VStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Loading folder…").foregroundStyle(.secondary)
+            }
+        } else if tab.spotlightService?.isSearching == true && tab.visibleItems.isEmpty {
+            VStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Searching…").foregroundStyle(.secondary)
+            }
+        } else if tab.permissionBlockedURL != nil, let err = tab.errorMessage {
             // TCC-blocked folder — give the user a concrete next step.
             ContentUnavailableView {
                 Label("Access Denied", systemImage: "lock.shield")
@@ -352,7 +362,7 @@ struct DetailsTableView: View {
         // Does NOT interfere with Table row selection — drop is a
         // release-only gesture, click is a tap.
         .folderDropTarget(
-            isFolder: FileSystemService.isReadableDirectory(item.url)
+            isFolder: item.isDirectory && !item.isPackage
         ) { droppedURLs in
             dropInto(item.url, droppedURLs)
         }
@@ -410,6 +420,9 @@ struct DetailsTableView: View {
 
     @ViewBuilder
     private func contextMenu(for selection: Set<URL>) -> some View {
+        let selectedFolders = Set(tab.visibleItems.lazy
+            .filter { selection.contains($0.url) && $0.isDirectory && !$0.isPackage }
+            .map(\.url))
         if selection.isEmpty {
             newSubmenu
             Divider()
@@ -445,7 +458,7 @@ struct DetailsTableView: View {
             // selection. macOS reports per-UTI handlers; mixed selections
             // would need intersection logic that doesn't add real value.
             if selection.count == 1, let only = selection.first,
-               !FileSystemService.isReadableDirectory(only) {
+               !selectedFolders.contains(only) {
                 openWithFileMenu(for: only, tab: tab)
             }
             Divider()
@@ -471,7 +484,7 @@ struct DetailsTableView: View {
                 tab.moveSelectedToTrash()
             }
             // Folder size on demand — only meaningful for directories.
-            let folderURLs = Array(selection).filter { FileSystemService.isReadableDirectory($0) }
+            let folderURLs = Array(selectedFolders)
             if !folderURLs.isEmpty {
                 Button("Calculate Size") {
                     Task {
@@ -484,7 +497,7 @@ struct DetailsTableView: View {
             }
             // Pin / Unpin — only for single folder selection.
             if selection.count == 1, let only = selection.first,
-               FileSystemService.isReadableDirectory(only) {
+               selectedFolders.contains(only) {
                 Divider()
                 if BookmarkService.shared.isPinned(only) {
                     Button("Remove from Pinned") {
@@ -561,7 +574,7 @@ struct DetailsTableView: View {
             // Terminal-aware folder shortcut — only meaningful when
             // exactly one directory is selected.
             if selection.count == 1, let only = selection.first,
-               FileSystemService.isReadableDirectory(only) {
+               selectedFolders.contains(only) {
                 Button("Open in Terminal") {
                     TerminalLauncher.open(only)
                 }
@@ -594,10 +607,11 @@ struct DetailsTableView: View {
     /// Tags that are present on every URL in the selection — used to
     /// mark "fully applied" tags in the Tags submenu with a checkmark.
     private func commonTagNames(across urls: [URL]) -> Set<String> {
-        guard let first = urls.first else { return [] }
-        let initial = Set(TagService.tagNames(of: first))
-        return urls.dropFirst().reduce(initial) { acc, url in
-            acc.intersection(Set(TagService.tagNames(of: url)))
+        let selected = Set(urls)
+        let rows = tab.visibleItems.filter { selected.contains($0.url) }
+        guard rows.count == selected.count, let first = rows.first else { return [] }
+        return rows.dropFirst().reduce(Set(first.tagNames)) { common, item in
+            common.intersection(item.tagNames)
         }
     }
 
