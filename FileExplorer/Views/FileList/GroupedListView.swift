@@ -25,7 +25,6 @@ struct GroupedListView: View {
     @ObservedObject var tab: TabViewModel
     @ObservedObject private var clipboard = ClipboardService.shared
     @AppStorage("fe.showExtensions") private var showExtensions: Bool = true
-    @State private var collapsedBuckets: Set<String> = []
 
     // Lasso state — see RowInteraction.swift's `lassoSelectionGesture`.
     @State private var itemFrames: [URL: CGRect] = [:]
@@ -41,7 +40,7 @@ struct GroupedListView: View {
                     LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                         ForEach(tab.groupedItems, id: \.bucket) { group in
                             Section {
-                                if !collapsedBuckets.contains(group.bucket) {
+                                if !tab.collapsedBuckets.contains(group.bucket) {
                                     ForEach(group.items) { item in
                                         row(for: item)
                                             .id(item.url)
@@ -82,7 +81,7 @@ struct GroupedListView: View {
                         lassoRect: $lassoRect,
                         baseSelection: $baseSelection,
                         lastAutoScroll: $lastAutoScroll,
-                        flatItems: tab.groupedItems.flatMap(\.items),
+                        flatItems: tab.displayItems,
                         edgeZone: 30,
                         tab: tab,
                         proxy: proxy
@@ -95,11 +94,6 @@ struct GroupedListView: View {
             }
             .onChange(of: tab.currentURL) { _, _ in
                 itemFrames.removeAll()
-                // Collapsed-section state is per-folder: bucket names
-                // ("Images", "Today"…) repeat across folders, so a
-                // bucket collapsed in folder A would otherwise arrive
-                // pre-collapsed in folder B.
-                collapsedBuckets.removeAll()
             }
             // Feed the slow-click rename detector — see RowInteraction.
             .onChange(of: tab.selectedIDs) { _, newValue in
@@ -122,6 +116,7 @@ struct GroupedListView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture { tab.selectedIDs.removeAll() }
+            .revealSelection(tab: tab, proxy: proxy)
             .feKeyboardNavigation(tab: tab)
         }
     }
@@ -131,14 +126,10 @@ struct GroupedListView: View {
     @ViewBuilder
     private func sectionHeader(for group: (bucket: String, items: [FileItem])) -> some View {
         Button {
-            if collapsedBuckets.contains(group.bucket) {
-                collapsedBuckets.remove(group.bucket)
-            } else {
-                collapsedBuckets.insert(group.bucket)
-            }
+            tab.toggleBucket(group.bucket)
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: collapsedBuckets.contains(group.bucket)
+                Image(systemName: tab.collapsedBuckets.contains(group.bucket)
                                   ? "chevron.right" : "chevron.down")
                     .feFont(size: 9, weight: .bold)
                     .foregroundStyle(.secondary)

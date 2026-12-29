@@ -172,6 +172,7 @@ struct IconsGridView: View {
             }
             // Pass the live tile frames so arrow keys navigate the grid
             // in 2D (←→ columns, ↑↓ rows) instead of linear flow order.
+            .revealSelection(tab: tab, proxy: proxy)
             .feKeyboardNavigation(tab: tab, gridFrames: itemFrames)
         }
     }

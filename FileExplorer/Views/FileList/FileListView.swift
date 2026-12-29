@@ -321,9 +321,12 @@ struct DetailsTableView: View {
         }
         .onAppear { renameDetector.start(tab: tab) }
         .onDisappear { renameDetector.stop() }
-        .onChange(of: tab.renamingItemID) { _, _ in
+        .onChange(of: tab.renamingItemID) { old, new in
             renameDetector.renameDidChange()
+            if old != nil, new == nil { renameDetector.refocusTable() }
         }
+        .onChange(of: tab.revealURL) { _, _ in revealInTable() }
+        .onChange(of: tab.listingRevision) { _, _ in revealInTable() }
         .contextMenu(forSelectionType: URL.self) { selection in
             contextMenu(for: selection)
         } primaryAction: { selection in
@@ -340,6 +343,16 @@ struct DetailsTableView: View {
         // this catcher and win where present.
         .background(TableDropCatcher(tab: tab))
         .feKeyboardNavigation(tab: tab)
+    }
+
+    private func revealInTable() {
+        guard let url = tab.revealURL,
+              let row = tab.displayItems.firstIndex(where: { $0.url == url }) else { return }
+        // One hop so a freshly listed row exists in the NSTableView.
+        DispatchQueue.main.async {
+            renameDetector.scrollTable(toRow: row)
+            tab.revealURL = nil
+        }
     }
 
     // MARK: - Cell
@@ -845,18 +858,13 @@ extension FileItem {
 ///
 /// PASSIVE: its local monitors always return the event unchanged, so
 /// native selection and double-click are untouched. Detection (proven)
-/// is on mouseDown via a before/after selection comparison; a DRAG is
-/// filtered two ways so moving a selected row never renames:
-///   • on mouseUp, if the cursor travelled far → cancel the armed rename
-///   • when the rename fires, if a mouse button is still down (dragging
-///     in progress) → skip.
+/// is on mouseDown via a before/after selection comparison; drags and any
+/// later input are filtered by `RenameArmer`.
 @MainActor
 final class TableRenameClickDetector {
     private weak var tab: TabViewModel?
     private weak var probe: NSView?
     private var downMonitor: Any?
-    private var upMonitor: Any?
-    private var renameArm: DispatchWorkItem?
     /// (sole-selected URL, when it became sole). A slow second click
     /// only renames if this is older than the double-click window — a
     /// fast second click keeps it recent, so the Table opens instead.
@@ -864,8 +872,6 @@ final class TableRenameClickDetector {
     /// Timestamp of the previous mouseDown — recognises the second press
     /// of a double-click so it isn't treated as a slow re-click.
     private var lastMouseDownAt: Date = .distantPast
-    /// mouseDown location (window coords), to measure travel at mouseUp.
-    private var downLocation: CGPoint?
 
     /// The Table-sized NSView (via `RenameProbeView`) used to scope
     /// clicks to the list — a toolbar click while a row is selected
@@ -879,16 +885,11 @@ final class TableRenameClickDetector {
             MainActor.assumeIsolated { self?.handleDown(event) }
             return event
         }
-        upMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] event in
-            MainActor.assumeIsolated { self?.handleUp(event) }
-            return event
-        }
     }
 
     func stop() {
-        renameArm?.cancel(); renameArm = nil
+        RenameArmer.shared.cancel()
         if let m = downMonitor { NSEvent.removeMonitor(m); downMonitor = nil }
-        if let m = upMonitor { NSEvent.removeMonitor(m); upMonitor = nil }
     }
 
     /// From the Table's `.onChange(of: selectedIDs)`. Resets the clock
@@ -901,7 +902,38 @@ final class TableRenameClickDetector {
         }
     }
 
-    func cancelArm() { renameArm?.cancel(); renameArm = nil }
+    func cancelArm() { RenameArmer.shared.cancel() }
+
+    func scrollTable(toRow row: Int) {
+        guard let table = tableView(), row < table.numberOfRows else { return }
+        table.scrollRowToVisible(row)
+    }
+
+    /// Hands the keyboard back to the list after a rename, unless the user
+    /// moved on to another text field.
+    func refocusTable() {
+        DispatchQueue.main.async { [weak self] in
+            guard let table = self?.tableView(), let window = table.window,
+                  !(window.firstResponder is NSTextView) else { return }
+            window.makeFirstResponder(table)
+        }
+    }
+
+    /// SwiftUI doesn't expose the Table's NSTableView; find the one lying
+    /// over the probe (the sidebar and the other pane have their own).
+    private func tableView() -> NSTableView? {
+        guard let probe, let root = probe.window?.contentView else { return nil }
+        let area = probe.convert(probe.bounds, to: nil)
+        func find(_ view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView, let scroll = table.enclosingScrollView {
+                let frame = scroll.convert(scroll.bounds, to: nil)
+                if area.contains(CGPoint(x: frame.midX, y: frame.midY)) { return table }
+            }
+            for child in view.subviews { if let hit = find(child) { return hit } }
+            return nil
+        }
+        return find(root)
+    }
 
     /// Called when `renamingItemID` changes (rename started/committed).
     /// Cancels any pending arm AND restarts the sole-selection clock:
@@ -910,7 +942,7 @@ final class TableRenameClickDetector {
     /// stale timer immediately re-arm a rename on it (the bug where the
     /// selection moves on but the old row stays in edit mode).
     func renameDidChange() {
-        renameArm?.cancel(); renameArm = nil
+        RenameArmer.shared.cancel()
         if let s = soleSince { soleSince = (s.url, Date()) }
     }
 
@@ -918,7 +950,6 @@ final class TableRenameClickDetector {
         // Only track presses in THIS window (local monitors see all
         // windows) so a click elsewhere can't pollute the drag test.
         guard let probe, event.window == probe.window else { return }
-        downLocation = event.locationInWindow
         guard let tab, tab.renamingItemID == nil else { return }
         guard event.modifierFlags.isDisjoint(with: [.shift, .command, .option, .control]),
               clickInsideTable(event) else { return }
@@ -943,37 +974,14 @@ final class TableRenameClickDetector {
                   // F2 / ⌘Return / right-click → Rename still work.
                   tab.visibleItems.count > 1
             else { return }
-            self.renameArm?.cancel()
-            let work = DispatchWorkItem {
+            RenameArmer.shared.schedule(after: NSEvent.doubleClickInterval + 0.1) {
                 guard tab.selectedIDs == [only], tab.renamingItemID == nil else { return }
-                // Don't rename mid-drag (a button is still held) or when
-                // the click was really on the row's audio ▶ control.
-                guard NSEvent.pressedMouseButtons == 0,
-                      !AudioPreviewService.shared.recentlyToggled(only) else { return }
+                // The click may really have been on the row's audio ▶ control.
+                guard !AudioPreviewService.shared.recentlyToggled(only) else { return }
                 tab.renamingItemID = only
             }
-            self.renameArm = work
-            DispatchQueue.main.asyncAfter(
-                deadline: .now() + NSEvent.doubleClickInterval + 0.1, execute: work)
         }
     }
-
-    private func handleUp(_ event: NSEvent) {
-        defer { downLocation = nil }
-        // Local monitors fire for EVERY window of the app — ignore mouse
-        // events in another window, or a drag there would cancel THIS
-        // window's armed rename.
-        guard let probe, event.window == probe.window else { return }
-        // If the cursor travelled far between down and up, this was a
-        // drag (move a selected row) → cancel any rename armed on down.
-        guard let down = downLocation else { return }
-        let dx = event.locationInWindow.x - down.x
-        let dy = event.locationInWindow.y - down.y
-        if dx * dx + dy * dy > 25 {   // > 5pt
-            renameArm?.cancel(); renameArm = nil
-        }
-    }
-
     private func clickInsideTable(_ event: NSEvent) -> Bool {
         guard let probe, let win = event.window, probe.window == win else { return false }
         let p = probe.convert(event.locationInWindow, from: nil)

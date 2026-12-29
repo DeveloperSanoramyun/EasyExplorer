@@ -260,7 +260,7 @@ enum FileOperationService {
                 catch { throw SafeFiles.error("Rename recovery item: \(temporary.path)") }
                 throw error
             }
-            return newURL
+            return listedForm(newURL)
         }
         if SafeFiles.exists(newURL) {
             throw NSError(domain: "FileExplorer", code: 3, userInfo: [
@@ -268,7 +268,15 @@ enum FileOperationService {
             ])
         }
         try FileManager.default.moveItem(at: url, to: newURL)
-        return newURL
+        return listedForm(newURL)
+    }
+
+    /// A directory listing spells folders with a trailing slash, and `URL`
+    /// equality is textual. A URL built before the folder existed has none,
+    /// so selection and inline rename would not recognise their own row.
+    private static func listedForm(_ url: URL) -> URL {
+        let values = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.isDirectoryKey])
+        return URL(fileURLWithPath: url.path, isDirectory: values?.isDirectory == true)
     }
 
     // MARK: Duplicate
@@ -303,7 +311,7 @@ enum FileOperationService {
             if idx > 1000 { break }   // sanity
         }
         try fm.createDirectory(at: attempt, withIntermediateDirectories: false, attributes: nil)
-        return attempt
+        return listedForm(attempt)
     }
 
     // MARK: New file (template)

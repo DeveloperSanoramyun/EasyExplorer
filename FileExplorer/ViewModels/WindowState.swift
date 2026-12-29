@@ -97,7 +97,10 @@ final class WindowState: ObservableObject {
     /// Give a pane focus (click-to-activate). No-op when not split.
     func focus(_ side: PaneSide) {
         guard isSplit else { return }
-        if activeSide != side { activeSide = side }
+        if activeSide != side {
+            activeSide = side
+            RenameArmer.shared.noteFocusShift()
+        }
     }
 
     /// The left pane's currently-visible tab.

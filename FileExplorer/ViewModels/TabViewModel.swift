@@ -29,12 +29,18 @@ final class TabViewModel: ObservableObject, Identifiable {
             // `renamingItemID == nil`, leaving the keyboard dead until
             // the user clicks a row. Covers navigate / goBack / goForward
             // / goBack(to:) / goForward(to:) in one place.
-            if oldValue != currentURL { renamingItemID = nil }
+            if oldValue != currentURL {
+                renamingItemID = nil
+                collapsedBuckets = []
+                selectionCursor = nil
+                revealURL = nil
+            }
         }
     }
     @Published private(set) var items: [FileItem] = [] { didSet { cachedVisibleItems = nil } }
     @Published private(set) var isLoading = false
-    private var cachedVisibleItems: [FileItem]?
+    private var cachedVisibleItems: [FileItem]? { didSet { cachedDisplayItems = nil } }
+    private var cachedDisplayItems: [FileItem]?
     @Published private var searchRows: [FileItem] = [] { didSet { cachedVisibleItems = nil } }
     private var searchRowsObserver: AnyCancellable?
     private var searchRowsTask: Task<Void, Never>?
@@ -152,7 +158,46 @@ final class TabViewModel: ObservableObject, Identifiable {
 
     // Grouping (P2-1). When non-`.none`, the file list renders with
     // collapsible section headers instead of a flat table.
-    @Published var groupBy: GroupKey = .none
+    @Published var groupBy: GroupKey = .none {
+        didSet { if groupBy != oldValue { collapsedBuckets = []; cachedDisplayItems = nil } }
+    }
+
+    /// Collapsed Group By sections. Their items are not on screen, so no
+    /// selection command may reach them.
+    @Published private(set) var collapsedBuckets: Set<String> = [] {
+        didSet { cachedDisplayItems = nil }
+    }
+
+    func toggleBucket(_ bucket: String) {
+        if collapsedBuckets.contains(bucket) {
+            collapsedBuckets.remove(bucket)
+            return
+        }
+        collapsedBuckets.insert(bucket)
+        let hidden = Set(groupedItems.first { $0.bucket == bucket }?.items.map(\.url) ?? [])
+        selectedIDs.subtract(hidden)
+    }
+
+    /// Items in the order they appear on screen (grouped order, collapsed
+    /// sections left out). Every selection command works from this list.
+    var displayItems: [FileItem] {
+        guard groupBy != .none else { return visibleItems }
+        if let cachedDisplayItems { return cachedDisplayItems }
+        let rows = groupedItems
+            .filter { !collapsedBuckets.contains($0.bucket) }
+            .flatMap(\.items)
+        cachedDisplayItems = rows
+        return rows
+    }
+
+    /// The moving end of the selection: where arrow keys continue from.
+    private(set) var selectionCursor: URL?
+
+    /// A view scrolls this item into sight, then sets it back to nil.
+    @Published var revealURL: URL?
+    /// Bumped after each listing so a pending reveal can be retried once
+    /// the item has arrived.
+    @Published private(set) var listingRevision = 0
 
     // FSEvents watcher — re-points whenever currentURL changes so the
     // visible folder always reflects what's on disk.
@@ -667,6 +712,7 @@ final class TabViewModel: ObservableObject, Identifiable {
             self.listingTask = nil; self.listingControl = nil; self.isLoading = false
             if self.searchRowsGeneration == searchGeneration { self.searchRows = snapshot.1 }
             self.applyListing(snapshot.0)
+            self.listingRevision += 1
             if self.reloadPending { self.reloadPending = false; self.scheduleReload() }
         }
     }
@@ -702,19 +748,21 @@ final class TabViewModel: ObservableObject, Identifiable {
             // on another volume; validate them against the displayed rows.
             let liveIDs = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? folderIDs : Set(visibleItems.map(\.url))
-            if !selectedIDs.isSubset(of: liveIDs) {
+            // A newer listing is already queued (something changed while
+            // this one ran), so what's missing here may only be too new.
+            if !reloadPending, !selectedIDs.isSubset(of: liveIDs) {
                 selectedIDs.formIntersection(liveIDs)
             }
             // Drop the shift-click anchor if the item it pointed at is
             // gone — otherwise a ⇧-click would extend from an invisible
             // pivot and produce surprising selections.
-            if let anchor = selectionAnchor, !liveIDs.contains(anchor) {
+            if !reloadPending, let anchor = selectionAnchor, !liveIDs.contains(anchor) {
                 selectionAnchor = nil
             }
             // Abandon an inline rename whose file vanished externally
             // (Finder/Terminal delete or move while editing) — same
             // stuck-keyboard hazard as the navigation case.
-            if let r = renamingItemID, !liveIDs.contains(r) {
+            if !reloadPending, let r = renamingItemID, !liveIDs.contains(r) {
                 renamingItemID = nil
             }
             // Invalidate cached folder sizes for items that no longer
@@ -856,7 +904,7 @@ final class TabViewModel: ObservableObject, Identifiable {
     /// Resolve actions and previews against the same rows the user sees,
     /// including recursive, global, tag and content-search results.
     var selectedURLs: [URL] {
-        visibleItems.filter { selectedIDs.contains($0.url) }.map(\.url)
+        displayItems.filter { selectedIDs.contains($0.url) }.map(\.url)
     }
 
     /// Replace the selection with a single item and arm the shift-click
@@ -865,6 +913,7 @@ final class TabViewModel: ObservableObject, Identifiable {
     func selectOnly(_ url: URL) {
         selectedIDs = [url]
         selectionAnchor = url
+        selectionCursor = url
     }
 
     /// Toggle one item in/out of the selection (⌘-click) and update the
@@ -876,6 +925,7 @@ final class TabViewModel: ObservableObject, Identifiable {
             selectedIDs.insert(url)
         }
         selectionAnchor = url
+        selectionCursor = url
     }
 
     /// Internal hook for views (Details Table) that don't go through
@@ -884,13 +934,15 @@ final class TabViewModel: ObservableObject, Identifiable {
     /// click lands. Leading underscore so it's clearly "internal use".
     func _setAnchor(_ url: URL?) {
         selectionAnchor = url
+        selectionCursor = url
     }
 
     /// Select every visible item. ⌘A standard.
     func selectAllVisible() {
-        let urls = visibleItems.map(\.url)
+        let urls = displayItems.map(\.url)
         selectedIDs = Set(urls)
         selectionAnchor = urls.first
+        selectionCursor = urls.last
     }
 
     /// Select every visible item between the anchor and `url` inclusive.
@@ -898,12 +950,12 @@ final class TabViewModel: ObservableObject, Identifiable {
     /// stays put so successive ⇧-clicks always grow / shrink from the
     /// same pivot — Finder / Explorer behaviour.
     func selectRange(to url: URL) {
-        let visible = visibleItems
+        let visible = displayItems
         guard let endIdx = visible.firstIndex(where: { $0.url == url }) else {
             return
         }
         let startIdx: Int
-        if let anchor = selectionAnchor,
+        if let anchor = selectionAnchor, selectedIDs.contains(anchor),
            let idx = visible.firstIndex(where: { $0.url == anchor }) {
             startIdx = idx
         } else {
@@ -912,6 +964,32 @@ final class TabViewModel: ObservableObject, Identifiable {
         }
         let (lo, hi) = startIdx <= endIdx ? (startIdx, endIdx) : (endIdx, startIdx)
         selectedIDs = Set(visible[lo...hi].map(\.url))
+        selectionCursor = url
+    }
+
+    /// Where keyboard movement starts. Lasso, Table clicks and Esc change
+    /// `selectedIDs` directly, so a remembered cursor only counts while it
+    /// is still selected.
+    func keyboardPivot(forward: Bool) -> URL? {
+        if let cursor = selectionCursor, selectedIDs.contains(cursor),
+           displayItems.contains(where: { $0.url == cursor }) {
+            return cursor
+        }
+        let selected = selectedURLs
+        return forward ? selected.last : selected.first
+    }
+
+    /// Arrow / Page / Home / End / type-ahead all land here.
+    func keyboardSelect(_ url: URL, extend: Bool) {
+        if extend {
+            if selectionAnchor.map({ !selectedIDs.contains($0) }) ?? true {
+                selectionAnchor = keyboardPivot(forward: true)
+            }
+            selectRange(to: url)
+        } else {
+            selectOnly(url)
+        }
+        revealURL = url
     }
 
     /// Items bucketed by the current `groupBy` key. For `.none`, returns
@@ -1187,8 +1265,9 @@ final class TabViewModel: ObservableObject, Identifiable {
                 contents: contents
             )
             reload()
-            selectedIDs = [url]
+            selectOnly(url)
             renamingItemID = url
+            revealURL = url
             let record = try TransferRecord(source: url, destination: url, move: false, backup: nil)
             recordTransferUndo([record], move: false)
 
@@ -1200,8 +1279,17 @@ final class TabViewModel: ObservableObject, Identifiable {
     // MARK: Rename
 
     func beginRenameSelected() {
-        guard let url = selectedURLs.first else { return }
+        let selected = selectedURLs
+        let cursor = selectionCursor.flatMap { selected.contains($0) ? $0 : nil }
+        guard let url = cursor ?? selected.first else { return }
+        beginRename(url)
+    }
+
+    /// Rename exactly this item, even if several are selected.
+    func beginRename(_ url: URL) {
+        selectOnly(url)
         renamingItemID = url
+        revealURL = url
     }
 
     func commitRename(_ url: URL, to newName: String) {
@@ -1222,8 +1310,12 @@ final class TabViewModel: ObservableObject, Identifiable {
         do {
             let newURL = try FileOperationService.rename(url, to: newName)
             renamingItemID = nil
+            // Leaving the field without a change is not an operation: it
+            // must not add an Undo step or discard the Redo history.
+            guard newURL.path != url.path else { return }
             reload()
-            selectedIDs = [newURL]
+            selectOnly(newURL)
+            revealURL = newURL
             let history = try RenameHistory([(url, newURL)])
             recordUndoable(actionName: "Rename", undo: { try history.toggle() }, redo: { try history.toggle() })
 

@@ -75,6 +75,48 @@ import AppKit
         tab.resetSearch()
         tab.selectOnly(direct)
         try expect(tab.selectedURLs == [direct], "normal folder selection still works")
+        // Selection rules shared by every view.
+        let folder = root.appendingPathComponent("rules")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let names = ["a.txt", "b.txt", "c.txt", "d.png", "e.png"].map { folder.appendingPathComponent($0) }
+        for url in names { try Data("x".utf8).write(to: url) }
+        let rules = TabViewModel(startAt: folder)
+        rules.sortKey = .name; rules.sortAscending = true
+        try await wait { rules.items.count == 5 }
+        rules.groupBy = .none
+        let order = rules.displayItems.map(\.url)
+        func down(_ extend: Bool) {
+            let i = order.firstIndex(of: rules.keyboardPivot(forward: true)!)!
+            rules.keyboardSelect(order[min(order.count - 1, i + 1)], extend: extend)
+        }
+        rules.selectOnly(order[0]); down(true); down(true); down(true)
+        try expect(rules.selectedURLs == Array(order[0...3]), "shift-arrow keeps extending")
+        rules.selectOnly(order[0]); rules.selectedIDs = [order[3]]
+        try expect(rules.keyboardPivot(forward: true) == order[3], "arrows continue from a lasso/table selection")
+        rules.selectedIDs = []
+        try expect(rules.keyboardPivot(forward: true) == nil, "cleared selection has no stale pivot")
+        rules.groupBy = .type
+        let groups = rules.groupedItems
+        try expect(groups.count == 2, "fixture has two groups")
+        try expect(rules.displayItems.map(\.url) == groups.flatMap(\.items).map(\.url), "selection order follows grouped order")
+        rules.selectAllVisible()
+        rules.toggleBucket(groups[0].bucket)
+        try expect(Set(rules.selectedURLs) == Set(groups[1].items.map(\.url)), "collapsing drops hidden items from the selection")
+        rules.selectAllVisible()
+        try expect(Set(rules.selectedURLs) == Set(groups[1].items.map(\.url)), "select-all skips collapsed groups")
+        rules.groupBy = .none
+        rules.selectedIDs = [order[1], order[2]]
+        rules.beginRename(order[2])
+        try expect(rules.renamingItemID == order[2] && rules.selectedIDs == [order[2]], "rename targets the clicked item")
+        rules.commitRename(order[2], to: order[2].lastPathComponent)
+        try expect(!rules.canUndo, "unchanged name records no undo step")
+        rules.createNewFolder()
+        let made = rules.renamingItemID
+        try await wait { rules.items.contains { $0.name == "New Folder" } }
+        try expect(made != nil && rules.renamingItemID == made && rules.selectedURLs == [made!], "new folder stays selected and in rename after listing")
+        rules.commitRename(made!, to: "Renamed Folder")
+        try await wait { rules.items.contains { $0.name == "Renamed Folder" } }
+        try expect(rules.selectedURLs.map(\.lastPathComponent) == ["Renamed Folder"], "renamed folder stays selected")
         prepared.stop(); tab.spotlightService?.stop()
         print("\(assertions) search selection assertions passed.")
     }

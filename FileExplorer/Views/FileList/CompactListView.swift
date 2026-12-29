@@ -123,6 +123,7 @@ struct CompactListView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture { tab.selectedIDs.removeAll() }
+            .revealSelection(tab: tab, proxy: proxy)
             .feKeyboardNavigation(tab: tab)
         }
     }

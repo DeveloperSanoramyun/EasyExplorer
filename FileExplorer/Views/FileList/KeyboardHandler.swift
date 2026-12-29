@@ -32,6 +32,7 @@ struct KeyboardHandler: ViewModifier {
     /// window. @State makes it window-scoped.
     @State private var typeAheadBuffer: String = ""
     @State private var typeAheadLastKey: Date = .distantPast
+    @FocusState private var listFocused: Bool
 
     /// macOS function key Unicode mappings — KeyEquivalent doesn't
     /// expose F-keys as named constants the way it does arrow/return,
@@ -44,6 +45,16 @@ struct KeyboardHandler: ViewModifier {
         content
             .focusable()  // makes the view eligible to receive key events
             .focusEffectDisabled()  // …but hide the accent focus ring
+            .focused($listFocused)
+            // Ending a rename removes the field and leaves nothing focused;
+            // give the list its keys back. If the rename ended because the
+            // user clicked another text field, leave the focus there.
+            .onChange(of: tab.renamingItemID) { old, new in
+                guard old != nil, new == nil else { return }
+                DispatchQueue.main.async {
+                    if !(NSApp.keyWindow?.firstResponder is NSTextView) { listFocused = true }
+                }
+            }
             .onKeyPress(keys: [Self.f2Key], phases: .down) { _ in
                 // F2 = Rename — Windows muscle memory. ⌘Return still
                 // works via the Edit menu shortcut for Mac users.
@@ -270,16 +281,14 @@ struct KeyboardHandler: ViewModifier {
     /// caller fall back to linear movement / pass the key through.
     private func moveByGeometry(dx: Int, dy: Int, extend: Bool) -> Bool {
         guard !gridFrames.isEmpty else { return false }
-        let items = tab.visibleItems
+        let items = tab.displayItems
         guard !items.isEmpty else { return false }
 
-        // Pivot off the explicit selection anchor — `selectedIDs.first`
-        // is an arbitrary element of an unordered Set, so with a
-        // multi-selection it would move from a random tile.
-        let anchorURL = tab.selectionAnchor
-            ?? tab.selectedIDs.first
-            ?? items.first?.url
+        let pivot = tab.keyboardPivot(forward: dx + dy > 0)
+        let anchorURL = pivot ?? items.first?.url
         guard let anchorURL, let from = gridFrames[anchorURL] else { return false }
+        // Nothing selected yet: the first arrow lands on the first item.
+        if pivot == nil { tab.keyboardSelect(anchorURL, extend: false); return true }
         let cx = from.midX, cy = from.midY
 
         var best: (url: URL, score: CGFloat)?
@@ -300,64 +309,43 @@ struct KeyboardHandler: ViewModifier {
             if best == nil || score < best!.score { best = (item.url, score) }
         }
         guard let target = best?.url else { return false }
-        if extend { tab.selectRange(to: target) } else { tab.selectOnly(target) }
+        tab.keyboardSelect(target, extend: extend)
         return true
     }
 
     private func jumpToFirst() {
-        guard let first = tab.visibleItems.first else { return }
-        tab.selectedIDs = [first.url]
+        guard let first = tab.displayItems.first else { return }
+        tab.keyboardSelect(first.url, extend: false)
     }
 
     private func jumpToLast() {
-        guard let last = tab.visibleItems.last else { return }
-        tab.selectedIDs = [last.url]
+        guard let last = tab.displayItems.last else { return }
+        tab.keyboardSelect(last.url, extend: false)
     }
 
     /// One-step ↑/↓ row movement. When `extend` is set (Shift held)
     /// the existing selection grows from the anchor — same convention
     /// as a manual ⇧-click on the new target.
     private func moveSelection(by delta: Int, extend: Bool) {
-        let items = tab.visibleItems
-        guard !items.isEmpty else { return }
-        let anchor: Int
-        if let pivot = anchorURL(),
-           let idx = items.firstIndex(where: { $0.url == pivot }) {
-            anchor = idx
-        } else {
-            anchor = delta > 0 ? -1 : items.count
-        }
-        let target = max(0, min(items.count - 1, anchor + delta))
-        let targetURL = items[target].url
-        if extend {
-            tab.selectRange(to: targetURL)
-        } else {
-            tab.selectOnly(targetURL)
-        }
+        step(by: delta, extend: extend)
     }
 
     private func movePage(by delta: Int) {
-        let items = tab.visibleItems
-        guard !items.isEmpty else { return }
-        let anchor: Int
-        if let pivot = anchorURL(),
-           let idx = items.firstIndex(where: { $0.url == pivot }) {
-            anchor = idx
-        } else {
-            // Nothing selected — start from the top going down, bottom
-            // going up. Mirrors Explorer's "first PgDn lands on item 10".
-            anchor = delta > 0 ? -1 : items.count
-        }
-        let target = max(0, min(items.count - 1, anchor + delta))
-        tab.selectedIDs = [items[target].url]
+        step(by: delta, extend: false)
     }
 
-    /// The pivot for keyboard movement: the explicit selection anchor,
-    /// falling back to an arbitrary selected element. Using the anchor
-    /// keeps arrow-stepping deterministic when several items are
-    /// selected (a Set has no stable "first").
-    private func anchorURL() -> URL? {
-        tab.selectionAnchor ?? tab.selectedIDs.first
+    private func step(by delta: Int, extend: Bool) {
+        let items = tab.displayItems
+        guard !items.isEmpty else { return }
+        let index: Int
+        if let pivot = tab.keyboardPivot(forward: delta > 0),
+           let found = items.firstIndex(where: { $0.url == pivot }) {
+            index = found
+        } else {
+            index = delta > 0 ? -1 : items.count
+        }
+        let target = max(0, min(items.count - 1, index + delta))
+        tab.keyboardSelect(items[target].url, extend: extend)
     }
 
     // MARK: - Type-ahead implementation
@@ -371,11 +359,11 @@ struct KeyboardHandler: ViewModifier {
         typeAheadBuffer += characters
 
         let q = typeAheadBuffer
-        guard let match = tab.visibleItems.first(where: {
+        guard let match = tab.displayItems.first(where: {
             $0.name.range(of: q, options: [.caseInsensitive, .anchored]) != nil
         }) else { return }
 
-        tab.selectedIDs = [match.url]
+        tab.keyboardSelect(match.url, extend: false)
     }
 }
 

@@ -103,6 +103,36 @@ extension View {
     }
 }
 
+/// Scrolls the icon / list / grouped views to `tab.revealURL`: the item the
+/// keyboard just moved to, or the one about to be renamed. A rename field
+/// that is never scrolled into view is never created, which would leave the
+/// keyboard waiting on an invisible field.
+private struct RevealScroll: ViewModifier {
+    @ObservedObject var tab: TabViewModel
+    let proxy: ScrollViewProxy
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: tab.revealURL) { _, _ in reveal() }
+            .onChange(of: tab.listingRevision) { _, _ in reveal() }
+    }
+
+    private func reveal() {
+        // Not listed yet (just created) → retried after the next listing.
+        guard let url = tab.revealURL, tab.displayItems.contains(where: { $0.url == url }) else { return }
+        DispatchQueue.main.async {
+            proxy.scrollTo(url)
+            tab.revealURL = nil
+        }
+    }
+}
+
+extension View {
+    func revealSelection(tab: TabViewModel, proxy: ScrollViewProxy) -> some View {
+        modifier(RevealScroll(tab: tab, proxy: proxy))
+    }
+}
+
 /// Records the selection an in-app drag stands for. A SwiftUI
 /// `.onDrag` / `.draggable` can only put ONE item into a drag session,
 /// so the gesture views (Icons / Compact / Grouped) register the grabbed
@@ -149,7 +179,7 @@ func beginRowDrag(_ url: URL, tab: TabViewModel) -> NSItemProvider {
     if sel.contains(url), sel.count > 1 {
         // Visible order, not Set order, so the transfer processes items
         // in the order the user sees them.
-        urls = tab.visibleItems.map(\.url).filter { sel.contains($0) }
+        urls = tab.displayItems.map(\.url).filter { sel.contains($0) }
     } else {
         urls = [url]
     }
@@ -192,6 +222,69 @@ func applyRowClick(url: URL,
     slowRename.arm(url, wasSoleSelection: wasSoleSelection, tab: tab)
 }
 
+/// The one place a slow-click rename waits. Any further input, or a focus
+/// change, cancels it: whatever the user did next, they didn't mean rename.
+@MainActor
+final class RenameArmer {
+    static let shared = RenameArmer()
+
+    private var work: DispatchWorkItem?
+    private var monitor: Any?
+    private var observers: [NSObjectProtocol] = []
+    private var lastFocusShift = Date.distantPast
+
+    private init() {
+        for name in [NSWindow.didBecomeKeyNotification, NSApplication.didBecomeActiveNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.noteFocusShift() }
+            })
+        }
+        for name in [NSWindow.didResignKeyNotification, NSApplication.didResignActiveNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.cancel() }
+            })
+        }
+    }
+
+    /// The click that brings a window or pane into focus only selects.
+    func noteFocusShift() {
+        lastFocusShift = Date()
+        cancel()
+    }
+
+    func schedule(after delay: TimeInterval, _ action: @escaping @MainActor () -> Void) {
+        cancel()
+        guard Date().timeIntervalSince(lastFocusShift) > 0.5,
+              !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
+        let start = NSEvent.mouseLocation
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [
+            .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .scrollWheel
+        ]) { [weak self] event in
+            MainActor.assumeIsolated { self?.cancel() }
+            return event
+        }
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.cancel()
+                // A drag session can swallow its events; a held button or a
+                // pointer that travelled away still shows it happened.
+                let now = NSEvent.mouseLocation
+                guard NSEvent.pressedMouseButtons == 0,
+                      hypot(now.x - start.x, now.y - start.y) <= 5 else { return }
+                action()
+            }
+        }
+        work = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    func cancel() {
+        work?.cancel(); work = nil
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+}
+
 /// Holds the pending "slow second click → rename" timer for one view,
 /// plus the small amount of timing state needed to tell a *deliberate*
 /// slow re-click apart from the look-alike events that must NOT rename:
@@ -207,7 +300,6 @@ func applyRowClick(url: URL,
 /// known-bad situation, never blocks a genuine deliberate slow click.
 @MainActor
 final class SlowClickRename {
-    private var work: DispatchWorkItem?
     /// (sole-selected URL, when it became sole). Fed from the view's
     /// `.onChange(of: tab.selectedIDs)`. A click only arms a rename when
     /// the row has been the sole selection LONGER than the double-click
@@ -254,7 +346,7 @@ final class SlowClickRename {
         // or click around while thinking, and it kept accidentally
         // dropping into rename after a pause. Explicit rename (F2 /
         // ⌘Return / right-click → Rename) is untouched.
-        guard tab.visibleItems.count > 1 else { return }
+        guard tab.displayItems.count > 1 else { return }
         // Not the 2nd press of a double-click that just opened …
         guard Date().timeIntervalSince(lastOpenAt) > NSEvent.doubleClickInterval else { return }
         // … not the click that just dismissed a rename …
@@ -266,26 +358,19 @@ final class SlowClickRename {
            Date().timeIntervalSince(sole.at) < NSEvent.doubleClickInterval {
             return
         }
-        let work = DispatchWorkItem { [weak tab] in
-            guard let tab else { return }
-            guard tab.selectedIDs == [url], tab.renamingItemID == nil else { return }
-            // Don't rename mid-drag (a button is still physically held)
-            // or when the click really targeted the row's audio ▶ control.
-            guard NSEvent.pressedMouseButtons == 0,
-                  !AudioPreviewService.shared.recentlyToggled(url) else { return }
-            tab.renamingItemID = url
-        }
-        self.work = work
         // 0.6 s ≈ the macOS double-click window plus a margin, so a
         // deliberate slow second click renames without racing the
         // system's double-click detection.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+        RenameArmer.shared.schedule(after: 0.6) { [weak tab] in
+            guard let tab else { return }
+            guard tab.selectedIDs == [url], tab.renamingItemID == nil else { return }
+            // The click may really have targeted the row's audio ▶ control.
+            guard !AudioPreviewService.shared.recentlyToggled(url) else { return }
+            tab.renamingItemID = url
+        }
     }
 
-    func cancel() {
-        work?.cancel()
-        work = nil
-    }
+    func cancel() { RenameArmer.shared.cancel() }
 }
 
 // MARK: - Shared row/tile behaviors (Icons / Compact / Grouped)
@@ -489,7 +574,10 @@ func openWithFileMenu(for url: URL, tab: TabViewModel) -> some View {
 func fileListRowContextMenu(for item: FileItem, tab: TabViewModel) -> some View {
     let url = item.url
     let isFolder = item.isDirectory && !item.isPackage
-    Button("Open") { openFileListEntry(url, tab: tab) }
+    Button("Open") {
+        ensureFileListSelection(includes: url, tab: tab)
+        tab.openSelected()
+    }
     browserEnhancedActions(for: [url], tab: tab)
     Button("Compress to ZIP") {
         ensureFileListSelection(includes: url, tab: tab); tab.compressSelection()
@@ -526,10 +614,7 @@ func fileListRowContextMenu(for item: FileItem, tab: TabViewModel) -> some View 
         ClipboardService.copyPathsToPasteboard(Array(tab.selectedIDs))
     }
     Divider()
-    Button("Rename") {
-        ensureFileListSelection(includes: url, tab: tab)
-        tab.beginRenameSelected()
-    }
+    Button("Rename") { tab.beginRename(url) }
     Button("Move to Trash") {
         ensureFileListSelection(includes: url, tab: tab)
         tab.moveSelectedToTrash()
