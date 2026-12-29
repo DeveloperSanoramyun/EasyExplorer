@@ -41,11 +41,17 @@ struct AddressBar: View {
     @State private var cycleSnapshot: String? = nil
 
     var body: some View {
-        HStack(spacing: 8) {
-            navButtons
-            Divider().frame(height: 16)
-            newFolderButton
-            Divider().frame(height: 16)
+        // One row when the path fits, otherwise the path moves to its own
+        // row underneath. A custom Layout (not two alternative trees) so
+        // the search field keeps its focus while the arrangement changes.
+        AddressBarLayout {
+            HStack(spacing: 8) {
+                navButtons
+                Divider().frame(height: 16)
+                newFolderButton
+                Divider().frame(height: 16)
+            }
+            .fixedSize()
             Group {
                 if isEditing {
                     pathTextField
@@ -55,14 +61,14 @@ struct AddressBar: View {
                     breadcrumb
                 }
             }
-            Spacer(minLength: 12)
             // Search field stays in the AddressBar row — SwiftUI's
             // window-toolbar layer on macOS swallows keyboard focus
             // for nested TextFields, so the field renders but won't
-            // actually type. The view-mode picker is fine in the
-            // toolbar (just buttons, no input).
-            searchField
-            filterToggle
+            // actually type.
+            HStack(spacing: 8) {
+                searchField
+                filterToggle
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -164,7 +170,7 @@ struct AddressBar: View {
             TextField(searchPlaceholder, text: $tab.searchQuery)
                 .textFieldStyle(.plain)
                 .feFont(size: 12)
-                .frame(width: 220)
+                .frame(minWidth: 70, idealWidth: 220, maxWidth: 220)
                 .focused($searchFocused)
                 .onExitCommand { tab.resetSearch() }
             if tab.spotlightService?.isSearching == true || tab.allFiles?.isLoading == true {
@@ -333,7 +339,7 @@ struct AddressBar: View {
 
     private var breadcrumb: some View {
         let segments = pathSegments(for: tab.currentURL)
-        return HStack(spacing: 0) {
+        return FlowLayout {
             Image(systemName: "internaldrive")
                 .foregroundStyle(.secondary)
                 .feFont(size: 11)
@@ -341,6 +347,7 @@ struct AddressBar: View {
                 // For [Mac HD, ...] case the first segment needs a
                 // plain visual separator from the icon — there's
                 // nothing to its left to enumerate children of.
+                HStack(spacing: 0) {
                 if idx == 0 && segment.isRootShortcut {
                     Image(systemName: "chevron.right")
                         .feFont(size: 9, weight: .semibold)
@@ -352,6 +359,8 @@ struct AddressBar: View {
                 } label: {
                     Text(segment.displayName)
                         .feFont(size: 12)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                         .foregroundStyle(idx == segments.count - 1 ? .primary : .secondary)
                 }
                 .buttonStyle(.borderless)
@@ -366,9 +375,10 @@ struct AddressBar: View {
                 // jump to a sibling/child folder without leaving the
                 // breadcrumb (Windows Explorer's signature trick).
                 childFoldersMenu(for: segment.url)
+                }
             }
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
         .background(
@@ -649,6 +659,95 @@ struct ToolbarViewModePicker: View {
         }
         .controlGroupStyle(.navigation)
         .fixedSize()
+    }
+}
+
+/// Lays items out left to right and starts a new line when the next one
+/// doesn't fit, so a long path wraps between folder names.
+private struct FlowLayout: Layout {
+    var lineSpacing: CGFloat = 2
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width ?? .infinity, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = arrange(width: bounds.width, subviews: subviews).frames
+        for (subview, frame) in zip(subviews, frames) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                          proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0, y: CGFloat = 0, lineHeight: CGFloat = 0, widest: CGFloat = 0
+        var lineStart = 0
+        func centerLine() {
+            for i in lineStart..<frames.count { frames[i].origin.y += (lineHeight - frames[i].height) / 2 }
+        }
+        for subview in subviews {
+            var size = subview.sizeThatFits(.unspecified)
+            // A single name wider than the line is truncated, not clipped.
+            if size.width > width { size = subview.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
+            if x > 0, x + size.width > width {
+                centerLine()
+                y += lineHeight + lineSpacing
+                x = 0; lineHeight = 0; lineStart = frames.count
+            }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            x += size.width
+            widest = max(widest, x)
+            lineHeight = max(lineHeight, size.height)
+        }
+        centerLine()
+        return (frames, CGSize(width: widest, height: y + lineHeight))
+    }
+}
+
+/// [navigation] [location] [search] on one row; the location drops to a
+/// full-width second row when its one-line width doesn't fit between them.
+private struct AddressBarLayout: Layout {
+    private let spacing: CGFloat = 8
+    private let rowSpacing: CGFloat = 6
+    /// The least a path field or breadcrumb needs to share the first row.
+    private let minLocationWidth: CGFloat = 160
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 800
+        let frames = arrange(width: width, subviews: subviews)
+        return CGSize(width: width, height: frames.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, frame) in zip(subviews, arrange(width: bounds.width, subviews: subviews)) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                          proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> [CGRect] {
+        guard subviews.count == 3 else { return [] }
+        let nav = subviews[0].sizeThatFits(.unspecified)
+        let idealSearch = subviews[2].sizeThatFits(.unspecified)
+        let search = subviews[2].sizeThatFits(ProposedViewSize(
+            width: min(idealSearch.width, max(0, width - nav.width - spacing)), height: nil))
+        let between = width - nav.width - search.width - spacing * 2
+        let wanted = max(minLocationWidth, subviews[1].sizeThatFits(.unspecified).width)
+        let wraps = wanted > between
+        let locationWidth = wraps ? width : between
+        let location = subviews[1].sizeThatFits(ProposedViewSize(width: locationWidth, height: nil))
+
+        let firstRow = max(nav.height, search.height, wraps ? 0 : location.height)
+        func centred(_ x: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
+            CGRect(x: x, y: (firstRow - h) / 2, width: w, height: h)
+        }
+        return [
+            centred(0, nav.width, nav.height),
+            wraps ? CGRect(x: 0, y: firstRow + rowSpacing, width: width, height: location.height)
+                  : centred(nav.width + spacing, between, location.height),
+            centred(width - search.width, search.width, search.height),
+        ]
     }
 }
 
